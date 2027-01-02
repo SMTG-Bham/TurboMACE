@@ -1200,31 +1200,51 @@ static void each_workspace(CudaEngineImpl& E, CudaEngineImpl& o, Visit visit) {
 }
 
 // Take them from the engine that computed last, and keep the larger of two blocks. The plan and the captured graph of this
-// engine's last call hold while every block is where it was: engines with equal models and graphs hand the same blocks
-// round, and only the first calls plan twice.
+// engine's last call hold while every block is where it was and no smaller: engines with equal models and graphs hand the
+// same blocks round, and only the first calls plan twice. An engine without the blocks keeps no value that points into
+// them. It gets those pointers back with the same blocks, and else from its next plan.
 void CudaEngineImpl::take_workspace() {
   CudaEngineImpl* const from = std::exchange(shared_ws->holder, this);
-  if (!from || from == this) return;
-  if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
-  from->ws_lent.clear();
-  each_workspace(*from, *from, [&](auto& b, auto&) { from->ws_lent.push_back(b.p); });
-  each_workspace(*this, *from, [](auto& mine, auto& theirs) {
-    if (theirs.n > mine.n) std::swap(mine, theirs);
-    std::decay_t<decltype(theirs)> smaller = std::move(theirs);  // freed here
-  });
-  // (blocks whose dead slots were zeroed: every engine leaves finite values there)
-  const void* const at[2] = {g.vec.p, values[size_t(Y_id)].data.own.p};
-  for (int k = 0; k < 2; ++k)
-    if (at[k] && from->dead_zeroed[k] == at[k]) {
-      dead_zeroed[k] = at[k];
-      dead_zeroed_n[k] = from->dead_zeroed_n[k];
-    }
+  if (from == this) return;
+  auto each_lent = [](CudaEngineImpl& e, auto&& visit) {
+    for (DValue& v : e.values)
+      for (Slot* s : {&v.data, &v.grad})
+        if (v.kind == Kind::Edge || s->p != s->own.p) visit(*s);  // (a node value may have memory of its own)
+  };
+  if (from) {
+    if (from->stream != stream) CK(cudaDeviceSynchronize());  // (its kernels may still run there)
+    from->ws_lent.clear();
+    from->ws_views.clear();
+    each_workspace(*from, *from, [&](auto& b, auto&) { from->ws_lent.emplace_back(b.p, b.n); });
+    each_lent(*from, [&](Slot& s) {
+      from->ws_views.emplace_back(&s, s.p, s.n);
+      s.view(nullptr, 0);
+    });
+    each_workspace(*this, *from, [](auto& mine, auto& theirs) {
+      if (theirs.n > mine.n) std::swap(mine, theirs);
+      std::decay_t<decltype(theirs)> smaller = std::move(theirs);  // freed here
+    });
+    // (blocks whose dead slots were zeroed: every engine leaves finite values there)
+    const void* const at[2] = {g.vec.p, values[size_t(Y_id)].data.own.p};
+    for (int k = 0; k < 2; ++k)
+      if (at[k] && from->dead_zeroed[k] == at[k]) {
+        dead_zeroed[k] = at[k];
+        dead_zeroed_n[k] = from->dead_zeroed_n[k];
+      }
+    from->g.loan = {};
+    from->outputs_ready = false;
+  }
   g.loan = {};
-  from->g.loan = {};
-  from->outputs_ready = false;
-  std::vector<const void*> now;
-  each_workspace(*this, *this, [&](auto& b, auto&) { now.push_back(b.p); });
-  if (now != ws_lent) {
+  size_t i = 0;
+  bool same = !ws_lent.empty();
+  each_workspace(*this, *this, [&](auto& b, auto&) {
+    same = same && i < ws_lent.size() && ws_lent[i].first == b.p && ws_lent[i].second <= b.n;
+    ++i;
+  });
+  if (same) {
+    for (const auto& [slot, p, n] : ws_views) slot->view(p, n);
+  } else {
+    each_lent(*this, [](Slot& s) { s.view(nullptr, 0); });
     plan_key[0] = -1;
     stale_graph();
   }

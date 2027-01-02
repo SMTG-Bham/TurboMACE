@@ -104,3 +104,27 @@ def test_members_alone_released_and_deleted(programs):
     gc.collect()
     for m, w in zip(members, (want[0], want[1], want[3])):
         _same(m.compute(a), w)
+
+
+def test_blocks_come_back_smaller_or_not_at_all(programs):
+    """A member plans anew when the blocks of its last call were freed since, even if smaller ones have their addresses."""
+    small = sample_structures()[0]
+    a = small * (3, 3, 3)
+    ref = _load(programs[:1], "fp64")[0]
+    first, second = members = _load([programs[0]] * 2, "fp64")
+    SumModel(*members)
+    for step in range(3):
+        for _ in range(3):  # (on one list, so that the plan and a captured graph are kept)
+            a.rattle(0.002, seed=step)
+            _same(first.compute(a, skin=0.5), ref.compute(a, skin=0.5))
+        second.compute(a)
+        second.engine.release_workspace()
+        if step:
+            second.compute(small)
+        assert _held(first) == 0
+        _same(first.compute(a, skin=0.5), ref.compute(a, skin=0.5))
+    second.compute(a)
+    members.clear()
+    del second
+    gc.collect()
+    _same(first.compute(a, skin=0.5), ref.compute(a, skin=0.5))

@@ -21,6 +21,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <tuple>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1155,7 +1156,9 @@ struct CudaEngineImpl {
     CudaEngineImpl* holder = nullptr;  // the engine that has the buffers
   };
   std::shared_ptr<SharedWorkspace> shared_ws;
-  std::vector<const void*> ws_lent;  // the buffers' addresses when another engine took them
+  // when another engine took the buffers: their addresses and sizes, and the values that pointed into them
+  std::vector<std::pair<const void*, size_t>> ws_lent;
+  std::vector<std::tuple<Slot*, fp*, size_t>> ws_views;
   void take_workspace();
   void leave_workspace();
   const int32_t* cur_ishifts = nullptr;
