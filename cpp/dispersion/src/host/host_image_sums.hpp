@@ -40,6 +40,8 @@ struct ContractedWeights {
 class HostImageSums {
  public:
   static constexpr std::size_t kMaxBytes = std::size_t{256} << 20;  // of the vectors V; larger systems use the lists
+  // From this number of atoms the sums over columns (HostColumnSums) are faster.
+  static std::size_t few_atoms() noexcept;
 
   // Whether the sums can stand in for the lists of ``n`` atoms in this cell; brings the table of images up to date.
   bool prepare(const Lattice& lattice, std::size_t n, double cn_cutoff, double disp2_cutoff);
@@ -61,9 +63,9 @@ class HostImageSums {
 
   ImageTable table_;
   std::vector<double> positions_;
-  std::vector<double> vectors_;  // V of the pairs i <= j, row by row
+  std::vector<double> vectors_;  // V of the pairs i <= j, tile by tile
   std::vector<double> counts_;   // S [N] and P [6 N] of the atoms
-  std::vector<double> totals_, parts_;
+  std::vector<double> totals_, tiles_;
 };
 
 }  // namespace vanderfast

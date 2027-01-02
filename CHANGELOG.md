@@ -318,10 +318,16 @@
   takes 0.6 ms on the CPU instead of 3.5. Results can change in the last
   digits. Set `TM_BONDS_FUSED=0` to compare.
 
-- [D3 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance) no longer
-  builds neighbour lists for periodic systems of up to about 4,700 atoms with
-  Becke-Johnson damping. It sums over atom pairs and their periodic images
-  instead. Energies and forces agree with the lists to rounding.
+- [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
+  no longer build neighbour lists, except for the three-body term. Periodic
+  systems of a few hundred atoms with Becke-Johnson damping sum over atom pairs
+  and their periodic images. Larger ones, molecules and the other forms of
+  damping sort the atoms into columns, where the neighbours of an atom lie next
+  to each other. On two Xeon Platinum 8568Y+ (96 cores), D3 takes 4.4 instead of
+  20.2 ms for 5,184 atoms of water, in 0.2 instead of 1.8 GB, and with zero
+  damping 3.6 instead of 22.5 ms for 2,560 atoms of SrTiO₃. Energies and forces
+  agree with the lists to rounding. Set `TM_D3_LIST=1` and `TM_D3_IMAGES=0` for
+  the lists.
 
 - CUDA models evaluate D3 dispersion with Becke-Johnson damping for a whole
   batch in one set of kernels, without neighbour lists, when no structure has
