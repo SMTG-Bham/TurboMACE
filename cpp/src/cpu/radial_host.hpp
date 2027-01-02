@@ -509,6 +509,33 @@ struct RadialOp : Op, RadialFn {
         hidden_width = std::max(hidden_width, G.layers.back().n_out);
     }
   }
+  // The values that the last layer of the group with columns [col, col + ncol) multiplies, as a radial function of its
+  // own, and that layer's weights [n_out, ncol]. Null where the group's columns are not such a product.
+  std::unique_ptr<RadialOp> last_hidden(int64_t col, int64_t ncol, std::vector<double>& weights) const {
+    for (const Group& G : groups) {
+      if (G.col != col || G.ncol != ncol) continue;
+      if (G.post != 0 || G.layers.size() < 2) return nullptr;
+      const Layer& L = G.layers.back();
+      if (L.act >= 0 || !L.b.empty() || !L.ln_g.empty() || L.n_out != ncol) return nullptr;
+      weights = L.W;
+      return std::unique_ptr<RadialOp>(new RadialOp(*this, G));
+    }
+    return nullptr;
+  }
+
+ private:
+  RadialOp(const RadialOp& of, const Group& G)
+      : basis(of.basis), bw(of.bw), prefactor(of.prefactor), gcoeff(of.gcoeff), n_basis(of.n_basis), cut_p(of.cut_p),
+        cut_rmax(of.cut_rmax), transform(of.transform), tq(of.tq), tp(of.tp), ta(of.ta), talpha(of.talpha),
+        radii(of.radii), apply_cutoff(of.apply_cutoff), groups{G}, pair_dependent(G.pair_inputs) {
+    groups[0].layers.pop_back();
+    groups[0].col = 0;
+    n_out = groups[0].ncol = groups[0].layers.back().n_out;
+    hidden_width = max_width = n_basis + 2 * G.pair_w;
+    for (const Layer& L : groups[0].layers) max_width = hidden_width = std::max({hidden_width, L.n_in, L.n_out});
+  }
+
+ public:
   std::string name() const override { return "radial"; }
   void declare(Engine& eng) override {
     auto& v = eng.val(out);

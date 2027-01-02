@@ -1538,6 +1538,33 @@ inline bool conv_revt() {
   static const bool v = env_on_prefix("TM_CONV_REVT");
   return v;
 }
+// A convolution whose input features depend on the element alone, as the first one of MACE, through the values that the
+// last layer of the radial network multiplies (conv_basis.cpp).
+struct ConvBasis {
+  struct Path {  // l = 0 (x) l -> l: component m of the output block `out` has cg Y[sh_off + m] times the weight
+    int out, sh_off;
+    int64_t w_off;
+    double cg;
+  };
+  virtual ~ConvBasis() = default;
+  virtual void prepare(Engine& eng, const Graph& g) = 0;
+  virtual void forward(Engine& eng, const Graph& g) = 0;
+  virtual void backward(Engine& eng, const Graph& g, bool set_y) = 0;  // set_y: dE/dY is not zeroed yet
+};
+struct ConvBasisSpec {
+  int h, y, r, out;  // the values read and written
+  Irreps ir_out;
+  int64_t C, wcol0, wncol;
+  std::vector<ConvBasis::Path> paths;
+};
+// Null where the radial function or the features do not allow it. Registered by conv_basis.cpp when the CPU module is
+// loaded; the GPU hosts, which compile this header too, have none.
+using ConvBasisMake = std::unique_ptr<ConvBasis> (*)(Engine&, const ConvBasisSpec&);
+inline ConvBasisMake& conv_basis_make() {
+  static ConvBasisMake make = nullptr;
+  return make;
+}
+
 struct ConvOp : Op {
   Irreps ir_in, ir_out;
   std::vector<Instr> ins;
@@ -2560,8 +2587,30 @@ struct ConvOp : Op {
     static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
+  std::unique_ptr<ConvBasis> basis_;
+  bool basis_asked_ = false;
+  void prepare(Engine& eng, const Graph& g) override {
+    if (!eng.opt.spline) return basis_.reset(), void(basis_asked_ = false);  // (the exact radial network)
+    if (!basis_asked_ && conv_basis_make()) {
+      basis_asked_ = true;
+      ConvBasisSpec s{in[0], in[1], in[2], out, ir_out, C, wcol0, wncol, {}};
+      bool ok = ir_in.b.size() == 1 && ir_in.b[0].l == 0 && ir_in.b[0].mul == C && ins.size() == ir_out.b.size();
+      std::vector<char> seen(ir_out.b.size(), 0);
+      for (const Instr& I : ins) {  // every output block from one path, with one factor
+        ok = ok && !seen[size_t(I.out_block)] && ir_out.b[size_t(I.out_block)].mul == C && I.d1 == 1 &&
+             int(I.pM.size()) == I.d2 && int(I.tcg.size()) == I.d2;
+        for (int p = 0; ok && p < I.d2; ++p) ok = I.pM[size_t(p)] == p && I.tm2[size_t(p)] == p && I.tcg[size_t(p)] == I.tcg[0];
+        if (!ok) break;
+        seen[size_t(I.out_block)] = 1;
+        s.paths.push_back({I.out_block, I.sh_off, I.w_off, double(I.tcg[0])});
+      }
+      if (ok) basis_ = conv_basis_make()(eng, s);
+    }
+    if (basis_) basis_->prepare(eng, g);
+  }
   int leads(Engine& eng, const Graph& g, bool forward) override {
     if (forward) return 1;
+    if (basis_) return lists_ = false, 1;
     lists_ = eng.val(in[0]).needs_grad;
     return by_receiver(eng, WeightSource(eng, in[2], wcol0, wncol, &g)) ? (lists_ ? 2 : 1) : 0;
   }
@@ -2599,6 +2648,7 @@ struct ConvOp : Op {
   }
   void forward(Engine& eng, const Graph& g) override {
     if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again
+    if (basis_) return basis_->forward(eng, g);
     switch (conv_cc() ? C : 0) {
       case 192: return forward_impl<192>(eng, g);
       case 128: return forward_impl<128>(eng, g);
@@ -2610,6 +2660,7 @@ struct ConvOp : Op {
     }
   }
   void backward(Engine& eng, const Graph& g) override {
+    if (basis_) return basis_->backward(eng, g, ovw(1));
     switch (conv_cc() ? C : 0) {
       case 192: return backward_impl<192>(eng, g);
       case 128: return backward_impl<128>(eng, g);

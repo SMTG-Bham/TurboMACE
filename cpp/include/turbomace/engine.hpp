@@ -341,6 +341,11 @@ class Engine {
   int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
+  const Op* producer(int id) const {  // the op that computes a value, or null
+    for (const auto& op : ops)
+      if (op->out == id) return op.get();
+    return nullptr;
+  }
   // A run of node operations [a, b), block by block. An op that leads it hands out the nodes itself, at most `most` of one
   // element at a time, and calls on the thread that has them: forward begin(lo, hi, range), then it computes the output
   // rows of these nodes, and after() takes them through the run. Backward back(nodes, n), or begin and back(), then it
