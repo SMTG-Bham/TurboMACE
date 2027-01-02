@@ -124,9 +124,9 @@ def test_other_cells_keep_the_matrix(cell, pbc, monkeypatch):
 
 
 def test_many_atoms_store_no_matrix(monkeypatch):
-    """Water of 3,993 atoms by default, whose matrix takes 61 MiB, and by its forces as derivatives of its energy."""
+    """Water of 6,591 atoms by default, whose matrix takes 166 MiB, and by its forces as derivatives of its energy."""
     monkeypatch.delenv("TM_D4_MATRIX", raising=False)
-    side = 11
+    side = 13
     at = 3.1 * np.stack(np.meshgrid(*[np.arange(side)] * 3, indexing="ij"), -1).reshape(-1, 1, 3)
     water = np.array([[0, 0, 0], [0.9572, 0, 0], [-0.24, 0.9266, 0]])
     rng = np.random.default_rng(7)
