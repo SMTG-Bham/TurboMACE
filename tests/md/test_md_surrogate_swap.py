@@ -164,6 +164,28 @@ def alloy(repeat=2, seed=3):
     return at
 
 
+@pytest.mark.parametrize("shells", [1, 8])
+def test_shell_swap_keeps_edge_order_with_unequal_rows_and_periodic_images(shells):
+    at = Atoms("CuNiAlCuNi", positions=[[0., 0., 0.], [.8, 0., 0.], [1.6, 0., 0.], [0., 1.7, 0.],
+                                       [0., 8., 0.]], cell=[2., 12., 14.], pbc=[True, False, False])
+    shell = ShellSurrogate(at, shells=shells, cutoff=2.1, gap=.05)
+    assert np.ptp(np.diff(shell.ptr)) > 0
+    assert np.any(shell.src == shell.dst) == (shells == 8)
+    rng = np.random.default_rng(107)
+    w = rng.normal(size=shell.J.shape)
+    shell.J[:] = w + w.transpose(0, 2, 1)
+    old = shell.lut[at.numbers]
+    for i, j in itertools.permutations(range(len(at)), 2):
+        new = old.copy()
+        new[i], new[j] = new[j], new[i]
+        terms = []
+        for a in (i, j):
+            for e in range(shell.ptr[a], shell.ptr[a + 1]):
+                b, J = shell.dst[e], shell.J[shell.shell[e]]
+                terms.append((J[new[a], new[b]] - J[old[a], old[b]]) * (.5 if b in (i, j) else 1.))
+        assert shell.delta(at.numbers, i, j) == np.sum(terms)
+
+
 @pytest.mark.parametrize("repeat", [1, 2])
 def test_shell_surrogate_deltas_and_fit(repeat):
     """The swap change of the shell surrogate equals its energy difference, including the one-cell fcc box whose
@@ -396,6 +418,21 @@ def test_region_gap_uses_shortest_distance_across_cell_faces(tilt, full):
         layout = _swap_regions._Regions(at, graph, 1, shell, 1.1, gap)
         for seed in range(5):
             assert len(list(layout.choose(np.random.default_rng(seed)))) == expected
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+def test_region_spacing_keeps_boundary_and_shuffled_order(periodic):
+    from turbomace.md._swap_regions import _Regions
+
+    below, above = np.nextafter(5., [0., np.inf])
+    at = Atoms("Cu6", positions=[[0., 0., 0.], [below, 0., 0.], [above, 0., 0.], [0., 3., 4.],
+                                 [0., 0., 15.], [0., 0., 16.]], cell=[12., 14., 20.], pbc=periodic)
+    layout = _Regions(at, None, 1, None, radius=2., gap=1.)
+    candidates = np.array([4, 1, 3, 0, 5, 2])
+    expected = [4, 3, 2] if periodic else [4, 3, 5, 2]
+    np.testing.assert_array_equal(layout._spaced(0, candidates), expected)
+    np.testing.assert_array_equal(layout._spaced(0, candidates[:0]), [])
+    np.testing.assert_array_equal(layout._spaced(0, candidates[-1:]), [2])
 
 
 def test_shared_rows_join_regions_transitively_and_leave_other_decisions_independent():

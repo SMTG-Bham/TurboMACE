@@ -20,7 +20,11 @@ class _Regions:
         self.graph, self.layers, self.shell = graph, layers, shell
         self.spacing = None if gap is None else 2 * radius + gap
         if gap is not None:
-            self.positions, self.cell, self.pbc = atoms.get_positions(), atoms.get_cell(), atoms.get_pbc()
+            # The same sites are sampled in a different order in every block.
+            # Keep the three coordinate rows contiguous for the repeated gathers.
+            self.coords = np.ascontiguousarray(atoms.get_positions().T)
+            self.cell, self.pbc = atoms.get_cell(), atoms.get_pbc()
+            self.box = self.cell.diagonal()[:, None] if self.cell.orthorhombic and self.pbc.all() else None
         self.all = np.arange(len(atoms))
         src, dst = neighbor_list("ij", atoms, radius, self_interaction=True)
         ptr = np.searchsorted(src, np.arange(len(atoms) + 1))
@@ -33,17 +37,16 @@ class _Regions:
         """Keep only sufficiently distant centres, without building a pair list at the longer spacing."""
         if not len(candidates):
             return candidates
-        offsets = self.positions[candidates] - self.positions[center]
-        if self.pbc.any():
-            if self.cell.orthorhombic and self.pbc.all():
-                box = self.cell.diagonal()
-                offsets -= box * np.rint(offsets / box)
-            else:
-                from ase.geometry import find_mic
+        offsets = np.take(self.coords, candidates, axis=1)
+        offsets -= self.coords[:, center, None]
+        if self.box is not None:
+            offsets -= self.box * np.rint(offsets / self.box)
+        elif self.pbc.any():
+            from ase.geometry import find_mic
 
-                _, d = find_mic(offsets, self.cell, self.pbc)
-                return candidates[d >= self.spacing]
-        return candidates[np.linalg.norm(offsets, axis=1) >= self.spacing]
+            _, d = find_mic(offsets.T, self.cell, self.pbc)
+            return candidates[d >= self.spacing]
+        return candidates[np.linalg.norm(offsets, axis=0) >= self.spacing]
 
     def choose(self, rng):
         """Yield sites and, for the separated schedule, the energies that can depend on them."""
