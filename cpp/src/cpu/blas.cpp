@@ -10,6 +10,7 @@
 
 #include "turbomace/env.hpp"
 #include "turbomace/parallel.hpp"
+#include "turbomace/thread_pool.hpp"
 
 #ifdef TURBOMACE_ACCELERATE
 #include <Accelerate/Accelerate.h>
@@ -291,6 +292,7 @@ ThreadScope::ThreadScope(int engine_threads) {
 #ifdef TURBOMACE_OPENMP
   const int want = engine_threads > 0 ? engine_threads : omp_saved_;
   if (omp_get_max_threads() != want) omp_set_num_threads(want);
+  ThreadPool::mine().start(want);
 #else
   (void)engine_threads;
 #endif
