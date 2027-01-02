@@ -99,7 +99,7 @@ def test_runner_mismatches_sees_one_ulp_and_a_dtype():
 
 
 def spans_numa_nodes():
-    """Whether this process may run on more than one NUMA node, as `affinity_spans_nodes()` decides: then the
+    """Whether this process may run on more than one NUMA node, as `affinity_nodes()` counts them: then the
     default (TM_CONV_NUMA unset) splits the rows by node; otherwise it is TM_CONV_NUMA=0. With OMP_PLACES set the
     engine reads the places instead of the affinity mask: True, so the default run is kept."""
     if not sys.platform.startswith("linux"):

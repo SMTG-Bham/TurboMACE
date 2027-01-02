@@ -1526,6 +1526,8 @@ struct ConvSendMap {
   // The blocks run in waves, whose rows are summed before the next ones take their place: blocks waves[w]..waves[w + 1)
   // and, in the same order as there, the senders with rows among them, who[who_ptr[w]..who_ptr[w + 1]).
   std::vector<int64_t> waves, who_ptr;
+  // Those of a wave are handed out in the order turn[waves[w]..waves[w + 1]), and work[q] receivers come before turn[q].
+  std::vector<int64_t> turn, work;
   std::vector<int32_t> name, who;  // (name: the sender of each row)
   int64_t wave_rows = 0;           // the most rows of a wave
   int64_t per_wave = -1;           // rows asked for
@@ -1782,9 +1784,27 @@ struct ConvOp : Op {
     return v <= 0 ? INT64_MAX / 4 : v * threads;
   }
   // Cuts the blocks into waves of at most that many rows (or one block). The sums of sum_rows do not depend on the cuts.
+  // The sockets each take a part of a wave's blocks, one after the other. A structure's blocks become smaller towards
+  // the last ones, so that threads finish together. So each part has small blocks at its end: it is made of neighbours
+  // among the largest blocks, and of every second one (with two sockets) of the others.
+  static void take_turns(ConvSendMap& M, int64_t b0, int64_t b1) {
+    const int64_t parts = tm_conv_numa::split_mode().shares;
+    const auto size = [&](int64_t b) { return M.blocks[size_t(b + 1)] - M.blocks[size_t(b)]; };
+    int64_t large = b0;
+    while (large < b1 && size(large) >= size(b0)) ++large;
+    large -= (large - b0) % parts;
+    for (int64_t p = 0; p < parts; ++p) {
+      const int64_t n = (large - b0) / parts;
+      for (int64_t b = b0 + p * n; b < b0 + (p + 1) * n; ++b) M.turn.push_back(b);
+      for (int64_t b = large + p; b < b1; b += parts) M.turn.push_back(b);
+    }
+    for (int64_t q = b0; q < b1; ++q) M.work.push_back(M.work.back() + size(M.turn[size_t(q)]));
+  }
   static void set_waves(ConvSendMap& M, int64_t per_wave) {
     if (M.per_wave == per_wave) return;
     M.per_wave = per_wave;
+    M.turn.clear();
+    M.work.assign(1, 0);
     M.waves.assign(1, 0);
     M.who_ptr.assign(1, 0);
     M.who.clear();
@@ -1802,6 +1822,7 @@ struct ConvOp : Op {
       std::sort(M.who.begin() + M.who_ptr.back(), M.who.end(),  // near the rows that they sum
                 [&](int32_t x, int32_t y) { return at[size_t(x)] < at[size_t(y)]; });
       M.waves.push_back(b1);
+      take_turns(M, b0, b1);
       M.who_ptr.push_back(int64_t(M.who.size()));
       M.wave_rows = std::max(M.wave_rows, M.first[size_t(b1)] - r0);
     }
@@ -3366,9 +3387,9 @@ struct ConvOp : Op {
       const int64_t b0 = M.waves[w], nb = M.waves[w + 1] - b0;
       real* const base = buf - M.first[size_t(b0)] * idim;
       TM_PC_REGION_BEGIN;
-      TM_CONV_LOOP_WORK(q, nb, 1, M.blocks.data() + b0) {  // (a socket's share is half of the atoms, not of the blocks)
+      TM_CONV_LOOP_WORK(q, nb, 1, M.work.data() + b0) {  // (a socket's share is half of the atoms, not of the blocks)
         TM_PC_BEGIN;
-        const int64_t b = b0 + q;
+        const int64_t b = M.turn[size_t(b0 + q)];
         real* const rows = base + M.first[size_t(b)] * idim;
         // A row is zeroed right before its first term, in the cache of its reader.
         thread_local std::vector<char> seen;

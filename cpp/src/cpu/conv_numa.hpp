@@ -34,11 +34,11 @@ namespace tm_conv_numa {
 constexpr int kMaxNodes = 8;  // threads on node k >= kMaxNodes - 1 share the last group
 
 #if defined(__linux__)
-// True when the CPUs the OpenMP threads may run on belong to two or more NUMA nodes (/sys/devices/system/node).
+// The number of NUMA nodes (/sys/devices/system/node) that hold the CPUs the OpenMP threads may run on.
 // Those CPUs are the union of the OpenMP places when places are defined (OMP_PLACES / OMP_PROC_BIND: the runtime
 // has then already pinned the calling thread to its own place, so its affinity mask alone would show one core),
 // else the calling thread's affinity mask.
-inline bool affinity_spans_nodes() {
+inline int affinity_nodes() {
   cpu_set_t set;
   CPU_ZERO(&set);
   bool have = false;
@@ -53,8 +53,8 @@ inline bool affinity_spans_nodes() {
       if (id >= 0 && id < CPU_SETSIZE) CPU_SET(id, &set), have = true;
   }
 #endif
-  if (!have && sched_getaffinity(0, sizeof(set), &set) != 0) return false;
-  int first = -1;
+  if (!have && sched_getaffinity(0, sizeof(set), &set) != 0) return 1;
+  int count = 0;
   for (int node = 0; node < 1024; ++node) {
     char path[96];
     std::snprintf(path, sizeof(path), "/sys/devices/system/node/node%d/cpulist", node);
@@ -83,26 +83,28 @@ inline bool affinity_spans_nodes() {
         if (c >= 0 && c < CPU_SETSIZE && CPU_ISSET(int(c), &set)) used = true;
       while (*p == ',' || *p == '\n' || *p == ' ') ++p;
     }
-    if (!used) continue;
-    if (first < 0) first = node;
-    else if (node != first) return true;
+    count += used;
   }
-  return false;
+  return std::max(count, 1);
 }
 #endif
 
 // 0: one share (TM_CONV_NUMA=0, or one NUMA node); 1: split by the threads' NUMA nodes (default when the process
 // may run on more than one node); 2: TM_CONV_NUMA=2, split into two shares by thread number (first half of the team,
 // second half) on any machine, so tests exercise the shares and the stealing without a two-socket node.
-inline int split_mode() {
-  static const int mode = [] {
+struct Mode {
+  int mode = 0, shares = 1;  // shares: how many there are if threads run on all these nodes
+};
+inline Mode split_mode() {
+  static const Mode mode = []() -> Mode {
     const char* v = std::getenv("TM_CONV_NUMA");
-    if (v && v[0] == '0') return 0;
-    if (v && v[0] == '2') return 2;
+    if (v && v[0] == '0') return {0, 1};
+    if (v && v[0] == '2') return {2, 2};
 #if defined(__linux__) && defined(TURBOMACE_OPENMP)
-    return affinity_spans_nodes() ? 1 : 0;
+    const int nodes = std::min(affinity_nodes(), kMaxNodes);
+    return {nodes > 1, nodes};
 #else
-    return 0;
+    return {0, 1};
 #endif
   }();
   return mode;
@@ -132,7 +134,7 @@ struct Split {
   int64_t hi[kMaxNodes];
   const int64_t* before;  // [n + 1] the work before each row, for shares of equal work; null: shares of equal length
   Split(int64_t rows, int c, const int64_t* work_before = nullptr)
-      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode()), split(mode != 0), nq((rows + chunk - 1) / chunk),
+      : n(rows), chunk(c < 1 ? 1 : c), mode(split_mode().mode), split(mode != 0), nq((rows + chunk - 1) / chunk),
         before(work_before) {
     for (int g = 0; g < kMaxNodes; ++g) {
       next[g].store(g == 0 ? 0 : n, std::memory_order_relaxed);
