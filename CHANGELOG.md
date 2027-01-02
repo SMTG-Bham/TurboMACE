@@ -323,7 +323,7 @@
   whole vectors of pairs and solves for the charges with a Cholesky factorisation
   instead of an LU decomposition. On nodes with 72 and 96 Xeon cores, D4 of
   crystals and water is 5 to 10 times as fast without the three-body term. With
-  it, D4 is 1.2 to 1.9 times as fast in addition to the gain of that term below.
+  it, D4 is 1.2 to 1.8 times as fast in addition to the gain of that term below.
   The process peaks at 217 instead of 1,775 MB for 5,184 atoms of water. Results
   agree with the previous ones to rounding and no longer depend on the number of
   threads. Set `TM_D3_LIST=1`, `TM_EEQ_VECTORS=0`, `TM_EEQ_CHOLESKY=0` and
