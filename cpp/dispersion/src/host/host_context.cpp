@@ -3005,13 +3005,26 @@ struct D4HostContext::Impl {
     double* k = nullptr;
     if (cholesky) {
       charge_matrix.resize(n);
+      // Raises the eigenvalue of a uniform charge (host_cholesky.hpp) by kShift times the mean diagonal element of
+      // atoms far apart, which is enough down to some 3 A^3 per atom.
+      constexpr double kShift = 10.0;
+      double shift = 0.0;
+      for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t si = static_cast<std::size_t>(species[i]);
+        shift += t.eta[si] + kSqrt2Pi / t.rad[si];
+      }
+      shift *= kShift / (static_cast<double>(n) * static_cast<double>(n));
       assemble([&](std::size_t i, std::size_t j, const double* values, std::size_t count) {
-        std::copy(values, values + count, charge_matrix.row(i) + j);
+        double* row = charge_matrix.row(i) + j;
+        for (std::size_t c = 0; c < count; ++c) row[c] = values[c] + shift;
       });
       timer.mark("eeq_assemble");
-      cholesky = charge_matrix.factor();
-      if (cholesky) charge_matrix.solve(q.data());
-      else matrix_bytes = dense_bytes();
+      cholesky = charge_matrix.factor(shift) && charge_matrix.solve(q.data());
+      if (!cholesky) {
+        charge_matrix.release();
+        matrix_bytes = dense_bytes();
+        q = rhs;
+      }
     }
     if (iterative) {
       packed.resize(n);

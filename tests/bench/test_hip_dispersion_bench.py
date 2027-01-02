@@ -10,11 +10,9 @@ from turbomace import _core
 
 @pytest.mark.skipif(not getattr(_core, "has_host_dispersion", False), reason="needs integrated dispersion")
 @pytest.mark.parametrize("scope", ["short-range", "combined", "dispersion"])
-@pytest.mark.parametrize("kind,geometry,skin,listed", [
-    ("d3", "cluster", .4, False), ("d4", "bulk", .5, False),
-    ("d3", "slab", 0., False), ("d4", "slab", 0., False),
-    ("d3", "slab", 0., True), ("d4", "slab", 0., True), ("d4", "bulk", .5, True),
-])
+@pytest.mark.parametrize("kind,geometry,skin", [("d3", "cluster", .4), ("d3", "slab", 0.),
+                                                ("d4", "bulk", .5), ("d4", "slab", 0.)])
+@pytest.mark.parametrize("listed", [False, True])
 def test_real_cpu_controls(monkeypatch, scope, kind, geometry, skin, listed):
     # Force a list for the three-body term only. The pair path can still use images or columns.
     monkeypatch.setenv("TM_ATM_SIMD", "2" if listed else "3")
@@ -43,8 +41,10 @@ def test_rebuild_check_distinguishes_hip_and_host_corrections():
     assert bench._check_rebuilds("cpu", before, after, 0., 2) == 0
     with pytest.raises(RuntimeError, match="reuse"):
         bench._check_rebuilds("hip", before, after, 0., 2)
-    with pytest.raises(RuntimeError, match="reuse"):
-        bench._check_rebuilds("cpu", dict(before, rebuilds=2), dict(after, rebuilds=3), 0., 2)
+    # Even if ALL the timed rebuilds are missing, warmup tells us the CPU used a list.
+    for count in (2, 3):
+        with pytest.raises(RuntimeError, match="reuse"):
+            bench._check_rebuilds("cpu", dict(before, rebuilds=2), dict(after, rebuilds=count), 0., 2)
     with pytest.raises(RuntimeError, match="evaluations"):
         bench._check_rebuilds("cpu", before, before, 0., 2)
 
