@@ -1628,9 +1628,15 @@ def _mp_program(model) -> bool:
 def _packs_rows(model, n: int, numbers) -> bool:
     """Whether the engine can leave the skin's edges out of calls of ``n`` atoms with the atomic ``numbers`` (its
     ``packs_rows``). MP-0 and MPA-0 always can, which saves preparing the engine before the first list."""
+    from .dispersion import Dispersion
     from .model import TurboMACE
 
-    if type(model) is not TurboMACE or model.radial != "spline" or getattr(model, "dispersion", None) is not None:
+    if type(model) is not TurboMACE or model.radial != "spline":
+        return False
+    correction = getattr(model, "dispersion", None)
+    # D2 and D3 find their pairs without the model's list. Those of D4 and the three-body term need the room
+    if correction is not None and not (isinstance(correction, Dispersion) and correction.model != "d4"
+                                       and not correction.resolved_parameters["s9"]):
         return False
     if _mp_program(model):
         return True
