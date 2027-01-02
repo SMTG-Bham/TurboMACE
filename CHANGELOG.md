@@ -42,6 +42,12 @@
   fp64, relaxing O₂ after MgO left an error of 1.1e-7 in the tables instead of 1e-8, and of 1.6e-8 eV/Å in the forces.
   Models with a table for each element pair were affected. Tables of calls to `compute` were not.
 
+- An A100 computes fp32 linear layers above 1,024 atoms from
+  [split fp16 products](docs/accuracy.md#split-fp16-linear-layers). With MACE-MPA-0 and 1,080 to 40,000 atoms of SrTiO₃
+  it takes 9 to 10% less time per call, and the errors against fp64 are as a mean smaller than before, though not in
+  every system. Results change by rounding. `TM_LIN_TC=0` turns the products off. Mixed precision is as before.
+  `TM_LIN_TC=3`, which asked for these products on a B200 before, no longer pulls its results towards zero.
+
 - Force calls in fp64 take 10 to 22% less time on B200 for 512 to 20,480 atoms (MACE-OMAT-0 and MACE-MPA-0 medium).
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
