@@ -94,7 +94,9 @@ def test_planned_arena_is_bit_identical(tmp_path, switch):
 def test_node_operations_by_blocks_are_bit_identical(tmp_path, switches):
     """Consecutive operations on the nodes alone, where each thread takes a block of nodes through all of them
     (TM_NODE_RUNS), with the convolution before them where it can, also with fewer atoms than threads. Values that only
-    such a run uses are not in the arena."""
+    such a run uses are not in the arena. TM_LIN_KERNEL=1: a linear layer on the BLAS, the default on Apple CPUs, takes
+    all nodes at once and ends the run."""
+    switches = {**switches, "TM_LIN_KERNEL": "1"}
     blocks = _run(tmp_path, {**switches, "TM_NODE_RUN_MIN": "0", "TM_NODE_BLOCK": "3"})
     whole = _run(tmp_path, {**switches, "TM_NODE_LEAD": "1", "TM_NODE_RUNS": "0"})
     assert blocks.keys() == whole.keys()
