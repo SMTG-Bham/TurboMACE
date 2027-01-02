@@ -335,10 +335,10 @@
 
 - The [three-body term of D3 and D4 on the CPU](docs/guide/dispersion.md#cpu-performance)
   runs 2 to 4 times as fast for crystals and water on nodes with 72 and 96 Xeon
-  cores, and it no longer builds a neighbour list. It takes most of the time of
-  D4, which runs about twice as fast. Results agree with the previous ones to
-  rounding, and the term no longer depends on the number of threads. Set
-  `TM_ATM_SIMD=2` for the previous kernel.
+  cores, and 8 to 12 times with 40 atoms. It no longer builds a neighbour list. It
+  takes most of the time of D4, which runs about twice as fast. Results agree with
+  the previous ones to rounding, and the term no longer depends on the number of
+  threads. Set `TM_ATM_SIMD=2` for the previous kernel.
 
 - [D3 and D2 dispersion on the CPU](docs/guide/dispersion.md#cpu-performance)
   no longer build neighbour lists. Periodic systems of a few hundred atoms with
