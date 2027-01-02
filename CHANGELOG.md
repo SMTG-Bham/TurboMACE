@@ -210,6 +210,10 @@
   of 6.08 s on a 40 GB A100. The peak of the GPU falls by 1 to 11 GiB. Forces and stress then differ in the last
   bits from run to run, as they do without tiles. `TM_DETERMINISTIC=1` keeps the sums over lists, and so does
   `TM_TILE_ATOMIC=0`.
+- LAMMPS and domain decomposition on CUDA use these savings too where a GPU's share of the atoms needs tiles: the last
+  layer runs once, the first layer takes its faster path, and the gradients are added to the atoms directly. Molecular
+  dynamics of 10 million atoms of SrTiO₃ with MACE-MPA-0 in fp32 takes 2.59 instead of 3.70 s per step on two B200s, and
+  70 instead of 120 GiB of each GPU.
 - The CUDA backward of the symmetric contraction writes the gradient of its input over the input, in calls without tiles
   on more than 4,096 atoms (`TM_GRAD_IN_PLACE=0` for separate memory). Results are unchanged. Together with 8 blocks,
   node arrays for three elements in fp32 take 23.1 instead of 38.7 KB per atom for MACE-MPA-0 and 13.6 instead of

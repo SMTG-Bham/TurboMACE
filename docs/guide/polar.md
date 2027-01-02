@@ -49,8 +49,15 @@ radial methods, table sizes and preparation notices. The command exits with
 a nonzero status if a comparison fails or if the engine switches even one
 radial operator to exact evaluation during a spline check.
 
-Add `--require-table bspline` or `--require-table cubic` to check the table
-on every frame with `--radial spline`. The
+With `--radial spline`, add `--require-table` to check one format on every
+operator and frame. This checks what ran without changing table selection.
+For example, use `--require-table bspline` on CPU or CUDA, or
+`--require-table cubic` for a matched HIP check. The report records
+the native device under `radial_check.device`, including for ROCm devices
+requested through a PyTorch `cuda` name. See the [supported table formats](../reference/capabilities.md).
+Gaudi reports buffers per convolution, so this check is unavailable there.
+
+The
 [CPU table comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-tables-2026-12-30.md)
 covers 101 cells for each of S, M and L. In fp64, exact and B-spline
 evaluation passed all three limits. Two L stresses exceeded the limit with
@@ -65,6 +72,13 @@ accumulate the same sums in different orders. In the
 requesting the packed linear kernel on portable `base` brought the original
 L cell below the limit. Across the 25 frames, stress failures rose from
 five to eight.
+
+Use `--split-stress` with CPU fp32 and exact radial weights to compare
+the contribution of each energy term in both precisions. The
+[stress decomposition](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/polar-channels-2026-12-30.md)
+found that the local-electron term alone exceeded the same scale on 104
+of 105 failed M and L cells. Keep checking the full stress. Separate
+backward calls can round differently.
 
 To isolate the first input lookup, add `--precision fp64 --round-embedding O`.
 This uses exact CPU evaluation and rounds only the oxygen row of `h0` to

@@ -360,14 +360,18 @@ def diagnostic(inner, frames, ratios=(2, 3, 4, 6, 8)):
                          lag_fs=np.arange(len(acf)) * frames.dt_fs, acf=acf)
 
 
-def _measure(evaluator, positions):
+def _measure_samples(evaluator, positions):
     times = []
     evaluator(positions[0])
     for x in positions:
         start = perf_counter()
         evaluator(x)
         times.append(perf_counter() - start)
-    return float(np.median(times))
+    return times
+
+
+def _measure(evaluator, positions):
+    return float(np.median(_measure_samples(evaluator, positions)))
 
 
 def _outer(model, reference):

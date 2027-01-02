@@ -1086,7 +1086,7 @@ struct CudaEngineImpl {
       tile_y_reads += reads;
       tile_y_self = tile_y_self && (!reads || op.dv_self());
     }
-    tile_dv = on && any && geo_tiled && y_tiled && !alch && !halo.on && !sh_yzx && sh_lmax <= 4;
+    tile_dv = on && any && geo_tiled && y_tiled && !alch && !sh_yzx && sh_lmax <= 4;
     if (tile_dv) ++tile_dv_calls;
   }
   // displacement vectors and dE/dvec by global edge id: the whole graph's, or the current tile's
