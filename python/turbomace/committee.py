@@ -100,26 +100,26 @@ class Committee:
             The means under the usual keys, the members' values under ``<key>_comm`` (members first), the population
             variances under ``<key>_var`` and, with ``forces``, the per-atom force deviation ``force_dev``.
         """
-        from .model import _atoms_sequence, _cuda_gpu_list
+        from .model import _atoms_sequence
         from .neighbors import build_graph
 
         atoms_list, single = _atoms_sequence(atoms_list)
-        # From this size a CUDA model searches on the GPU, which is faster for all members than one list from the host
-        on_gpu = self.is_cuda and len(atoms_list) > 0 and _cuda_gpu_list(atoms_list)
         graphs = {}  # one graph per species mapping and position format, at the largest cutoff of its members
 
-        def evaluate(m):
-            if on_gpu:
-                return m.compute(atoms_list[0] if single else atoms_list, forces=forces, stress=stress,
-                                 node_energy=node_energy)
+        def graph(m):
             images = not m.is_cuda
             key = (tuple(int(z) for z in m.meta["atomic_numbers"]), images)
             if key not in graphs:
                 cutoff = max(o.r_max for o in self.models
                              if (tuple(int(z) for z in o.meta["atomic_numbers"]), not o.is_cuda) == key)
                 graphs[key] = build_graph(atoms_list, cutoff, m.species_of, images=images)
-            g, cells, pbcs = graphs[key]
-            return m._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+            return graphs[key]
+
+        def evaluate(m):
+            if m.is_cuda:  # as its own compute(), which searches on the GPU or keeps a list. Otherwise one list for all
+                return m._compute(atoms_list[0] if single else atoms_list, forces, stress, node_energy,
+                                  host_graph=lambda: graph(m))
+            return m._compute_built(atoms_list, *graph(m), forces, stress, node_energy, single)
 
         basis = self._basis if self.max_force_dev is None else None
         if basis is None:

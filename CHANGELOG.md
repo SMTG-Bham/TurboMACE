@@ -4,10 +4,11 @@
 
 - The models of a `Committee` or a `SumModel` on CUDA share one workspace, as they run one after the other. Before, each
   kept the features, the edge geometry and the tile buffers of its last call. MD of four
-  MACE-MPA-0 models with 40,000 atoms peaks at 6,103 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
+  MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
   21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
-- `Committee.compute` on CUDA searches the neighbours of 128 or more atoms on the GPU, as its members do by themselves.
-  Before, the host made one list for all of them. SPEED
+- The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
+  that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
+  of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
 
 - CUDA calls of one structure that search their neighbours anew (`skin=0`, or a structure that changes) take less time
   again. Since 0.1.1 the engine had counted the pairs of lists that PyTorch searched, above 4,096 atoms, although all

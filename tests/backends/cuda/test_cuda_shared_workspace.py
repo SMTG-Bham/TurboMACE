@@ -131,16 +131,28 @@ def test_blocks_come_back_smaller_or_not_at_all(programs):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_large_calls_are_those_of_the_members(programs, precision, monkeypatch):
-    """From 128 atoms each member searches on the GPU, as in its own compute(): no list from the host."""
+def test_calls_are_those_of_the_members(programs, precision, monkeypatch):
+    """Each member finds its neighbours as its own compute() does: on the GPU from 128 atoms, with no list from the host.
+    Where a small call does take one from the host, it is the same for all members."""
     from turbomace import neighbors
 
-    structures = [a * n for a, n in zip(sample_structures(), ((3, 3, 2), (4, 4, 4)))]  # 288 and 128 atoms
-    alone = _load(programs[:3], precision)
-    committee = Committee(_load(programs[:3], precision))
-    monkeypatch.setattr(neighbors, "build_graph", None)
-    for arg in (structures[0], structures[:1], structures):
-        got, want = committee.compute(arg, node_energy=True), [m.compute(arg, node_energy=True) for m in alone]
+    large = [a * n for a, n in zip(sample_structures(), ((3, 3, 2), (4, 4, 4)))]  # 288 and 128 atoms
+    small, hosts = sample_structures()[:2], []
+    alone = _load(programs[:2], precision)
+    committee = Committee(_load(programs[:2], precision))
+
+    def host_list(*args, **kwargs):
+        hosts.append(args)
+        return build_graph(*args, **kwargs)
+
+    build_graph = neighbors.build_graph
+    for arg, most in ((large[0], 0), (large[:1], 0), (large, 0), (small[0], 1), (small[:1], 1), (small, 1)):
+        want = [m.compute(arg, node_energy=True) for m in alone]
+        hosts.clear()
+        with monkeypatch.context() as mp:
+            mp.setattr(neighbors, "build_graph", host_list)
+            got = committee.compute(arg, node_energy=True)
+        assert len(hosts) <= most
         for k in ("energy", "forces", "stress", "node_energy"):
             comm = np.stack([np.asarray(r[k], dtype=np.float64) for r in want])
             assert np.array_equal(got[k + "_comm"], comm) and np.array_equal(got[k], comm.mean(0))
