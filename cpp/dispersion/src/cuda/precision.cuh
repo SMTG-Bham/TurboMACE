@@ -45,6 +45,32 @@ __device__ __forceinline__ float reciprocal(float x) {
 #endif
 }
 
+// 1 / sqrt(x) and 1 / x for positive normal numbers far from the ends of the range, within a few units in the last place.
+// In double precision the GPU's approximation and the step of third order with which the functions of CUDA correct it, but
+// without their branch for all other numbers, so that several can be evaluated side by side.
+__device__ __forceinline__ float quick_inverse_root(float x) { return inverse_root(x); }
+__device__ __forceinline__ float quick_reciprocal(float x) { return reciprocal(x); }
+__device__ __forceinline__ double quick_inverse_root(double x) {
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+  double y;
+  asm("rsqrt.approx.ftz.f64 %0, %1;" : "=d"(y) : "d"(x));
+  const double h = fma(x, -(y * y), 1.0);
+  return fma(y * h, fma(h, 0.375, 0.5), y);
+#else
+  return inverse_root(x);
+#endif
+}
+__device__ __forceinline__ double quick_reciprocal(double x) {
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+  double y;
+  asm("rcp.approx.ftz.f64 %0, %1;" : "=d"(y) : "d"(x));
+  const double h = fma(x, -y, 1.0);
+  return fma(y, fma(h, h, h), y);
+#else
+  return reciprocal(x);
+#endif
+}
+
 __device__ __forceinline__ double exponential(double x) { return exp(x); }
 __device__ __forceinline__ float exponential(float x) { return expf(x); }
 

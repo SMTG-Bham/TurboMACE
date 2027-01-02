@@ -166,9 +166,13 @@ __global__ void totals_kernel(const int* __restrict__ counts, int n, BandSpec ba
   for (int view = 0; view < 3; ++view) {
     lens[view][i] = bands.view_band[view] < 0 ? 0 : prefix[bands.split + bands.view_band[view] + 1];
   }
-  const int outer = bands.canonical_atm ? counts[4 * i + 3] : len_atm[i];
-  const int width = bands.canonical_atm ? kAtmCanonicalWidth : kAtmItemWidth;
-  items[i] = (outer + width - 1) / width;
+  long long atm = (len_atm[i] + kAtmItemWidth - 1) / kAtmItemWidth;
+  if (bands.canonical_atm) {
+    atm = 0;
+    const int sites = counts[4 * i + 3];
+    for (int first = 0; first < sites; first += kAtmCanonicalWidth) atm += atm_pieces(sites, first);
+  }
+  items[i] = atm;
   // Every centre gets at least one CN item so that its CN is always written.
   cn_items[i] = max(1, (len_cn[i] + kRowItems - 1) / kRowItems);
   pair_items[i] = (len_pair[i] + kRowItems - 1) / kRowItems;

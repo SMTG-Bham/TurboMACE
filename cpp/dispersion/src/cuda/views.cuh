@@ -102,6 +102,17 @@ struct GraphView {
 
 // Outer sites of a work item of the three-body term, without and with BandSpec::canonical_atm.
 constexpr int kAtmItemWidth = 32, kAtmCanonicalWidth = 64;
+// Inner sites of a work item with BandSpec::canonical_atm. Work is short then, so that little of the GPU is idle at the end
+// of a launch.
+constexpr int kAtmPiece = 512;
+
+// Work items of the outer sites from ``first`` on, whose inner sites are those from ``first`` to the end of the row.
+__host__ __device__ constexpr int atm_pieces(int sites, int first) {
+  return sites <= first ? 0 : (sites - first + kAtmPiece - 1) / kAtmPiece;
+}
+
+// With fewer atoms than this the three-body term adds to copies of their sums, about this many together.
+constexpr int kAtmCopied = 2048;
 
 // Per-atom accumulation arena, reset once per evaluation.
 struct AccumView {

@@ -59,7 +59,7 @@ void launch_cn_reverse_items(const GeometryView& g, const ModelView& m, const Gr
 
 // K4: ATM triangles for the work items [item_begin, item_begin + item_count).
 // ``partials`` holds 7 doubles per item of the launch; ``counters`` three
-// uint64 (candidates, accepted, C6-skipped). An item has kAtmItemWidth outer sites, or kAtmCanonicalWidth (views.cuh).
+// uint64 (candidates, accepted, C6-skipped). An item has kAtmItemWidth outer sites.
 void launch_atm(const GeometryView& g, const ModelView& m, const GraphView& graph,
                 const long long* item_prefix, long long item_begin, long long item_count,
                 const double* w, const double* dw, const AccumView& acc, double* partials,
@@ -68,12 +68,16 @@ void launch_atm(const GeometryView& g, const ModelView& m, const GraphView& grap
 // K4 canonical variant: every triangle once, at its minimal vertex, with C6
 // from contracted weights. With ``split_atoms`` the energy is also split 1/3
 // per vertex into acc.atm_split (for per-atom energies). ``single``: the terms in fp32, and their sums over tiles of 32
-// by 32 sites.
+// by 32 sites. An item has kAtmCanonicalWidth outer sites and a piece of their inner ones (atm_pieces in views.cuh). The
+// sums for the atoms go to ``parts``, which holds ``copies`` of them one after the other.
 void launch_atm_canonical(const GeometryView& g, const ModelView& m, const GraphView& graph,
                           const long long* item_prefix, long long item_begin, long long item_count,
                           const double* w, const double* dw, const ContractedView& cv,
-                          const AccumView& acc, double* partials, unsigned long long* counters,
-                          bool split_atoms, bool single, cudaStream_t stream);
+                          const AccumView& acc, const AccumView& parts, int copies, double* partials,
+                          unsigned long long* counters, bool split_atoms, bool single, cudaStream_t stream);
+// Add the copies to ``acc``.
+void launch_atm_copies(const AccumView& parts, int copies, const AccumView& acc, bool derivatives, bool split,
+                       cudaStream_t stream);
 
 // K5: CN-mediated gradient and virial from the accumulated dE/dCN.
 void launch_cn_reverse(const GeometryView& g, const ModelView& m, const GraphView& graph,

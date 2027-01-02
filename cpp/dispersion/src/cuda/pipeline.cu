@@ -299,23 +299,38 @@ void run_atm(const NeighborGraph& graph, std::size_t n_atoms, long long items_pe
   // launch stays short even on display GPUs with a watchdog.
   const double mean_row = static_cast<double>(graph.edges(kViewAtm)) /
                           static_cast<double>(std::max<std::size_t>(1, n_atoms));
-  const double work_per_item = 0.5 * (optimized ? kAtmCanonicalWidth : kAtmItemWidth) * std::max(1.0, mean_row);
+  const double work_per_item = optimized ? static_cast<double>(kAtmCanonicalWidth) * kAtmPiece
+                                         : 0.5 * kAtmItemWidth * std::max(1.0, mean_row);
   const long long per_launch = std::clamp<long long>(
       static_cast<long long>(1073741824.0 / work_per_item), 1024, 1 << 20);
   const long long chunk = std::min(items, items_per_launch > 0 ? items_per_launch : per_launch);
-  partials.resize(static_cast<std::size_t>(7 * chunk));
+  // All the work on a small cell adds to the same few atoms and would wait for itself there, so it takes turns with copies
+  // of their sums, which lie behind the partial sums of the items.
+  const std::size_t n = g.n, width = (dw != nullptr ? 4 : 0) + (split_atoms ? 1 : 0);
+  const int copies = optimized && width != 0 && n < kAtmCopied
+                         ? static_cast<int>(std::min<long long>(items, (kAtmCopied + n - 1) / n)) : 1;
+  const std::size_t own = static_cast<std::size_t>(7 * chunk), copied = copies > 1 ? copies * n : 0;
+  partials.resize(own + width * copied);
+  AccumView parts = accum;
+  if (copies > 1) {
+    double* at = partials.data() + own;
+    VF_CUDA_CHECK(cudaMemsetAsync(at, 0, width * copied * sizeof(double), s));
+    if (dw != nullptr) parts.grad = at, parts.g = at + 3 * copied;
+    if (split_atoms) parts.atm_split = at + (width - 1) * copied;
+  }
   counters.resize(3);
   counters.zero_async();
   for (long long begin = 0; begin < items; begin += chunk) {
     const long long count = std::min(chunk, items - begin);
     if (optimized) {
-      launch_atm_canonical(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, cv, accum,
+      launch_atm_canonical(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, cv, accum, parts, copies,
                            partials.data(), counters.data(), split_atoms, single, s);
     } else {
       launch_atm(g, mv, gv, graph.atm_item_prefix(), begin, count, w, dw, accum, partials.data(),
                  counters.data(), s);
     }
   }
+  if (copies > 1) launch_atm_copies(parts, copies, accum, dw != nullptr, split_atoms, s);
   if (collect_counts) {
     host_counters.reserve(3);
     counters.download_async(host_counters.data(), 3);
