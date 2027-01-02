@@ -3344,6 +3344,7 @@ struct CLinear : COp {
     if (fold->y_kept) v.push_back(out);  // (the node_div's backward reads y and rho)
     v.push_back(fold->rho);
   }
+  bool bwd_out_first() const override { return fold != nullptr; }  // (the node_div's backward, then the products)
   // The composed readout and the next interaction both project the same
   // features. On a single element the weights are constant over the graph.
   // Join adjacent projections in one descriptor, keeping their distinct
