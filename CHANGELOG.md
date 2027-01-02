@@ -26,9 +26,9 @@
   The receiver that forms both gradients in one pass had been left out because its kernel keeps 8 bytes of local
   memory. Results are unchanged.
 
-- Calls and MD steps on small systems take less time outside the engine: about 25 of 130 µs less for a molecule of
-  three atoms. The test of whether the neighbour list still holds is compiled at any size now, and the volume of a cell
-  that does not change is kept. Results are unchanged.
+- Calls and MD steps on small systems take less time outside the engine. An ASE call for the forces and the stress of a
+  water molecule with MACE-OFF23 small takes 219 instead of 242 µs on one core. The test of whether the neighbour list
+  still holds is compiled at any size now, and the volume of a cell that does not change is kept. Results are unchanged.
 
 - The `Melchionna` barostat runs in the CUDA step graphs, and it, its
   thermostat and `MaskedMTK` take one loop on the CPU or one CUDA kernel each
