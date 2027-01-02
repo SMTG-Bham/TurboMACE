@@ -94,8 +94,6 @@
   takes 5 to 52% less time on a B200 and 18 to 48% less on an A100 beside such a model, and up to 51 and 38% less in
   `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
   keeps double. Otherwise results change by rounding.
-- An ASE calculator, `NEB` or `DomainSystem` that is no longer used frees its model and the model's GPU memory at once.
-  Each was part of a cycle of references, so the memory stayed until Python's next full garbage collection.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -118,6 +116,8 @@
   kept the features, the edge geometry and the tile buffers of its last call. MD of four
   MACE-MPA-0 models with 40,000 atoms peaks at 5,959 instead of 12,325 MiB on a B200 in fp32, and at 9,393 instead of
   21,219 MiB in fp64, in the same time. `TM_SHARE_WORKSPACE=0` gives each model its own again.
+- An ASE calculator, `NEB` or `DomainSystem` that is no longer used frees its model and the model's GPU memory at once.
+  Each was part of a cycle of references, so the memory stayed until Python's next full garbage collection.
 - The members of `Committee.compute` on CUDA find their neighbours as in their own `compute`, on the GPU or from a list
   that still holds. Before, the host made one list for all of them. Four MACE-MPA-0 models on a B200 take 1.26 instead
   of 4.38 ms for 320 atoms in fp32, and 61 instead of 274 ms for 40,000.
