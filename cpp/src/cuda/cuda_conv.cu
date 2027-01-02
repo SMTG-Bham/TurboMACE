@@ -1799,9 +1799,18 @@ struct CConv : COp {
     static const bool on = env_int("TM_MX_BFWD", 1) != 0 && env_int("TM_LIN_TC", -1) != 0;
     return on;
   }
+  // Plain fp32 with split linears: these products are split too, in the calls whose linears are (CLinear::split_rows)
+  static bool split_fp32(const CudaEngineImpl& E) {
+    static const int mode = int(env_int("TM_LIN_TC", -1));
+    return sizeof(fp) == 4 && !E.mixed && !E.tf32 && split_linears(E, mode);
+  }
+  static bool split_call(const CudaEngineImpl& E) {
+    return split_fp32(E) && E.g.N > 1024 && !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
+           !E.checkpoint;
+  }
   void mx_basis_split(CudaEngineImpl& E) {
     bs.mx = bs.mxb = false;
-    if (E.blas_linears || sizeof(fp) != 4 || !E.mixed || !mx_bfwd_on()) return;
+    if (E.blas_linears || sizeof(fp) != 4 || !mx_bfwd_on() || !(E.mixed || (split_fp32(E) && !bs.projected))) return;
     const int64_t C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;  // (an elem_linear folded in: G per receiver element)
@@ -1809,32 +1818,46 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) gm.push_back(bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(pk[1])].second)].mul);
     int64_t total = int64_t(np) * ZK * C;
     for (int64_t m : gm) total += zr_n * ZK * m;
+    // plain fp32: for rows of scalars what the two halves leave is kept too (lsm::Seg::ref), up to the last of them
+    const bool rests = !E.mixed;
+    const int64_t g0 = int64_t(np) * ZK * C;
+    int64_t end = 0;
+    std::vector<char> low_q, low_g;
+    for (int i = 0; i < np; ++i) {
+      low_q.push_back(rests && host.ir_out.b[size_t(host.ins[size_t(i)].out_block)].l == 0);
+      if (low_q.back()) end = std::max(end, int64_t(i + 1) * ZK * C);
+    }
+    for (size_t q = 0; q < gm.size(); ++q) {
+      low_g.push_back(rests && bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(bs.fpairs[q][1])].second)].l == 0);
+      if (low_g.back()) end = std::max(end, g0 + bs.goff[q] + zr_n * ZK * gm[q]);
+    }
     bs.mxoff = total;
-    bs.mxw.ensure_exact(size_t(2 * total));
+    bs.mxw.ensure_exact(size_t(2 * total + end));
     bs.mxa.ensure_exact(1);
     bs.mxs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
-      mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i);
-    const int64_t g0 = int64_t(np) * ZK * C;
+      mx_split_b(E, bs.Qf.p + int64_t(i) * ZK * C, ZK, C, bs.mxw.p + int64_t(i) * ZK * C, total, bs.mxa.p, bs.mxs.p + i,
+                 low_q[size_t(i)]);
     for (size_t q = 0; q < gm.size(); ++q)
       for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
-        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr));
+        mx_split_b(E, bs.G.p + go, ZK, gm[q], bs.mxw.p + g0 + go, total, bs.mxa.p, bs.mxs.p + mx_gslot(q, zr), low_g[q]);
       }
     bs.mx = true;
     static const bool bwd = env_int("TM_MX_BBWD", 1) != 0;
     bs.mxb = false;
     if (!bwd) return;
     bs.mxboff = total;
-    bs.mxbw.ensure_exact(size_t(2 * total));
+    bs.mxbw.ensure_exact(size_t(2 * total + end));
     bs.mxbs.ensure_exact(size_t(np + int64_t(gm.size()) * zr_n));
     for (int i = 0; i < np; ++i)
       mx_split_b(E, bs.Qt.p + int64_t(i) * ZK * C, C, ZK, bs.mxbw.p + int64_t(i) * ZK * C, total, bs.mxa.p,
-                 bs.mxbs.p + i);
+                 bs.mxbs.p + i, low_q[size_t(i)]);
     for (size_t q = 0; q < gm.size(); ++q)
       for (int64_t zr = 0; zr < zr_n; ++zr) {
         const int64_t go = bs.goff[q] + zr * ZK * gm[q];
-        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr));
+        mx_split_b(E, bs.Gt.p + go, gm[q], ZK, bs.mxbw.p + g0 + go, total, bs.mxa.p, bs.mxbs.p + mx_gslot(q, zr),
+                   low_g[q]);
       }
     bs.mxb = true;
   }
@@ -1845,7 +1868,7 @@ struct CConv : COp {
   // the backward products dE/dP = dE/dout Qt (dE/dy Gt: fold), into P's blocks (those of one harmonic block summed),
   // on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_bwd(CudaEngineImpl& E, bool fold, const fp* go) {
-    if (!bs.mxb || !E.mixed) return false;
+    if (!bs.mxb || !(E.mixed || split_call(E))) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
@@ -1858,7 +1881,7 @@ struct CConv : COp {
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
           g.push_back({go + N * B.off + n0 * d * B.mul, bs.mxbw.p + g0 + bs.goff[q] + gs,
-                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul))});
+                       basis_rows(E, I.sh_off, n0, d), nn * d, ZK, B.mul, mx_gslot(q, gs / (ZK * B.mul)), d == 1});
         });
       }
     } else {
@@ -1866,14 +1889,14 @@ struct CConv : COp {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
         g.push_back({go + N * B.off, bs.mxbw.p + int64_t(i) * ZK * C, bs.P.p + int64_t(I.sh_off) * N * ZK,
-                     N * (2 * B.l + 1), ZK, C, i});
+                     N * (2 * B.l + 1), ZK, C, i, B.l == 0});
       }
     }
     return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
-    if (!bs.mx || !E.mixed) return false;
+    if (!bs.mx || !(E.mixed || split_call(E))) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     const int np = int(host.ins.size());
     std::vector<MxGemm> g;
@@ -1887,7 +1910,8 @@ struct CConv : COp {
         const int64_t d = 2 * B.l + 1;
         basis_ranges(E, B.mul, [&](int64_t n0, int64_t nn, int64_t gs) {
           g.push_back({basis_rows(E, I.sh_off, n0, d), bs.mxw.p + g0 + bs.goff[q] + gs,
-                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul))});
+                       Yo + N * B.off + n0 * d * B.mul, nn * d, B.mul, ZK, mx_gslot(q, gs / (ZK * B.mul)),
+                       d == 1});
         });
       }
     } else {
@@ -1896,7 +1920,7 @@ struct CConv : COp {
         const auto& I = host.ins[size_t(i)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
         g.push_back({bs.P.p + int64_t(I.sh_off) * N * ZK, bs.mxw.p + int64_t(i) * ZK * C, O + N * B.off,
-                     N * (2 * B.l + 1), C, ZK, i});
+                     N * (2 * B.l + 1), C, ZK, i, B.l == 0});
       }
     }
     return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
@@ -3436,7 +3460,7 @@ struct CConv : COp {
     for (const auto& pk : bs.fpairs) ++hits[size_t(host.ins[size_t(pk[0])].sh_off)];
     LinScale sc;  // (TM_BASIS_DIV: the products scale dE/dy's rows as they read them, when they run in one launch;
                   // not the split-fp16 products of mixed precision, #746: dE/dy is scaled in place for them)
-    const bool mx = bs.mxb && E.mixed;
+    const bool mx = bs.mxb && (E.mixed || split_call(E));
     const bool div = !mx && basis_div(E, sc, 2);  // (before div_bwd, which clears what this reads)
     int divided = 0;  // the node_div's pass over the whole rows ran: 1 they are scaled, 2 the products scale them
     basis_blocks(E, [&] {
@@ -4051,6 +4075,7 @@ struct CConv : COp {
     return sm80_receiver && auto_joint && short_mixed(E) && !std::getenv("TM_RECV_COMPACT_GY") &&
            !std::getenv("TM_RECV_RADIAL");
   }
+  bool gy_compact = false;  // this backward's choice (compact_gy_ok)
   // Only the joint receiver writes dE/dY. The basis convolution must
   // contribute directly to dE/dvec. Both force tails accept this stride.
   bool compact_gy_ok(const CudaEngineImpl& E, bool short_basis = false) const {
@@ -8250,12 +8275,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return false;
     return !grads || (E.val(in[0]).needs_grad && ga_take(E) && rows_only(E, E.g.N));
   }
+  // (not the fixed-point sums of dE/dH, which one pass over all rows rounds once)
+  bool blocks_apart(CudaEngineImpl& E) override { return !ga_fixed(!spline_w(E)); }
   // run(rows) for the whole view, or for each block with the kernels' row arguments moved to it (Y: its harmonics)
   template <class Run>
   void each_block(CudaEngineImpl& E, long long& Nn, RowRange& row, const void*& species, const void*& Y, bool bwd,
                   Run&& run) {
     if (!block_rows) return run();
-    for (int64_t r0 = 0; r0 < E.gv.N; r0 += block_rows) {
+    for (int64_t r0 = block_last ? block_at : 0; r0 < (block_last ? block_at + 1 : E.gv.N); r0 += block_rows) {
       const int64_t r1 = std::min<int64_t>(E.gv.N, r0 + block_rows);
       if (bwd) block_with->backward_rows(E, r0, r1);
       Nn = r1 - r0;
@@ -8264,7 +8291,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       row.end += r0;
       species = E.gv.species.p + r0;
       if (E.sph_rows) {
-        E.sph_block(r0, r1);
+        if (!bwd || !block_last) E.sph_block(r0, r1);  // (else the forward of this block has just made them)
         Y = E.val(in[1]).data.p;
       }
       run();
@@ -8913,7 +8940,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
       const bool joint = ga && !ordered && (kga == jit_recv_adjoint || kga == jit_recv_block);
       const CUfunction compact = kga == jit_recv_block ? jit_recv_block4 : jit_recv_adjoint4;
-      if (!basis_only && joint && compact && compact_gy_ok(E, short_compact)) {
+      // (the blocks of the last layer all write rows of the width that the first one chose)
+      if (!block_last || !block_at) gy_compact = compact_gy_ok(E, short_compact);
+      if (!basis_only && joint && compact && gy_compact) {
         // Splitting short rows twice balances the work without repeatedly
         // fetching the same output gradients. Larger graphs fill the device
         // with a single block per receiver.

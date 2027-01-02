@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
+import weakref
 
 import numpy as np
 
@@ -420,6 +421,7 @@ class DomainSystem:
         self._send_idx = (torch.cat(self.send_rows) if self.send_off[-1] else torch.zeros(0, device=dev)).to(torch.int32)
         self._recv_idx = torch.arange(self.n_own, self.n_own + self.n_gh, dtype=torch.int32, device=dev)
         so, ro, comm = self.send_off, self.recv_off, self.comm
+        me = weakref.proxy(self)  # (self keeps the exchange: a cycle would hold the model's memory until a collection)
         nd = len(self.grid.directions)
         if self._hccl is not None:
             self._hccl.configure(self.send_rank, self.recv_rank, so, ro)
@@ -435,21 +437,21 @@ class DomainSystem:
             # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
             # thread's current device may be another) and only that stream is waited for (a device synchronisation
             # would wait for the interior rows too)
-            overlap = cuda and not self._hip and _halo_overlap(tm)
-            if cuda and not overlap and not self._hip:
+            overlap = cuda and not me._hip and _halo_overlap(tm)
+            if cuda and not overlap and not me._hip:
                 torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
             on_side = torch.cuda.stream(side) if overlap and side is not None else contextlib.nullcontext()
             with torch.cuda.device(dev) if cuda else contextlib.nullcontext(), on_side:
                 if kind == 0:  # owned rows to the neighbours, ghost rows from them
-                    comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
+                    comm.exchange(segments(sendbuf, so, w), me.send_rank, segments(recvbuf, ro, w), me.recv_rank)
                 else:  # ghost rows' gradients back to their owners
-                    comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
-                if overlap or (cuda and self._hip):
+                    comm.exchange(segments(sendbuf, ro, w), me.recv_rank, segments(recvbuf, so, w), me.send_rank)
+                if overlap or (cuda and me._hip):
                     torch.cuda.current_stream(dev).synchronize()
-            if cuda and not overlap and not self._hip:
+            if cuda and not overlap and not me._hip:
                 torch.cuda.synchronize(dev)
-            self._wait += time.perf_counter() - t0
+            me._wait += time.perf_counter() - t0
 
         self._exchange = exchange  # installed in the engine for each compute call only (compute)
 
@@ -465,6 +467,7 @@ class DomainSystem:
         self._recv_rows_np = np.arange(self.n_own, self.n_own + self.n_gh, dtype=np.int32)
         self._max_cols = int(max_cols)
         so, ro, comm = self.send_off, self.recv_off, self.comm
+        me = weakref.proxy(self)  # (self keeps the exchange: a cycle would hold the model's memory until a collection)
         nd = len(self.grid.directions)
         if comm.size > 1 and self._shm is None:  # (collective: every rank builds)
             from .shm import ShmHalo
@@ -479,7 +482,7 @@ class DomainSystem:
                 def exchange_shm(kind: int, cols: int, send, recv):
                     t0 = time.perf_counter()
                     shm.exchange(kind, cols, send, recv)
-                    self._wait += time.perf_counter() - t0
+                    me._wait += time.perf_counter() - t0
 
                 self._exchange = exchange_shm  # all ranks on this node: rows through shared memory (shm.py)
                 return
@@ -488,12 +491,12 @@ class DomainSystem:
             t0 = time.perf_counter()
             snd, rcv = torch.from_numpy(send), torch.from_numpy(recv)
             if kind == 0:  # owned rows to the neighbours, ghost rows from them
-                comm.exchange([snd[so[d] * cols:so[d + 1] * cols] for d in range(nd)], self.send_rank,
-                              [rcv[ro[d] * cols:ro[d + 1] * cols] for d in range(nd)], self.recv_rank)
+                comm.exchange([snd[so[d] * cols:so[d + 1] * cols] for d in range(nd)], me.send_rank,
+                              [rcv[ro[d] * cols:ro[d + 1] * cols] for d in range(nd)], me.recv_rank)
             else:  # ghost rows' gradients back to their owners
-                comm.exchange([snd[ro[d] * cols:ro[d + 1] * cols] for d in range(nd)], self.recv_rank,
-                              [rcv[so[d] * cols:so[d + 1] * cols] for d in range(nd)], self.send_rank)
-            self._wait += time.perf_counter() - t0
+                comm.exchange([snd[ro[d] * cols:ro[d + 1] * cols] for d in range(nd)], me.recv_rank,
+                              [rcv[so[d] * cols:so[d + 1] * cols] for d in range(nd)], me.send_rank)
+            me._wait += time.perf_counter() - t0
 
         self._exchange = exchange
 

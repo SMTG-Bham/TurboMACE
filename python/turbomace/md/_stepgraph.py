@@ -109,6 +109,8 @@ class StepGraph:
         # the virial that the drift's bond constraints add to the engine's, from the pre half to the post half
         bonds = self.var_cell and b.constraints is not None and b.constraints.has_bonds and not stepper.molecular
         self.shake = z(S, 3, 3) if bonds else None
+        # whether the constraints add to the engine's virial: that of the bonds or of restraints between atoms
+        self.adds_virial = bonds or (self.var_cell and b.constraints is not None and b.constraints.has_restraint_virial)
         if self.var_cell:  # the strain form of the skin bound (neighbors.skin_bound): the reference of the list
             self.frac, self.cinv, self.cell0 = z(N, 3), z(S, 3, 3), z(S, 3, 3)
             self.ref_sys = b.system
@@ -277,10 +279,10 @@ class StepGraph:
             b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
         if b.constraints is not None:  # the engine has written unconstrained forces
             b.w_shake = self.shake
-            if self.shake is not None:  # also where this step has no virial: a later one that is logged has
+            if self.adds_virial:  # also where this step has no virial: a later one that is logged has
                 b.W = self.Ws
             self.stepper.constrain_forces(b)
-            if self.shake is not None:
+            if self.adds_virial:
                 self.Ws.copy_(b.W)
                 b.W = self.Ws
         if self.fused_post:

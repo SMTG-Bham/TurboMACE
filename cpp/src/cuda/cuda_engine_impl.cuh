@@ -69,7 +69,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #endif
 
 namespace turbomace {
-// Mode 3 only opts into split fp32 products on eligible SM100 linears.
+// Mode 3 only opts into split fp32 products on eligible linears of SM80 and SM100.
 // Other dispatch decisions, particularly mixed-precision compensation,
 // must see the same tuning overrides as when TM_LIN_TC is unset.
 inline bool linear_tc_override() {
@@ -409,10 +409,15 @@ struct COp {
   // their kernels and their order of summation. Only atomic additions to dE/dH arrive in another order.
   COp* block_with = nullptr;  // the other op of the pair (this call)
   int64_t block_rows = 0;     // rows in a block, 0: the whole graph at once
-  // the passes an untiled call takes can run on ranges of rows (the convolution)
+  // In the last layer (TM_LAST_BLOCKS) the output of the linear and that output's gradient hold one block's rows too, and
+  // a pass of the convolution runs one block: the one from row block_at
+  bool block_last = false;
+  int64_t block_at = 0;
+  // the passes an untiled call takes can run on ranges of rows (the convolution), the backward in calls of its own
   virtual bool blocks_ok(CudaEngineImpl&, bool /*grads*/) { return false; }
+  virtual bool blocks_apart(CudaEngineImpl&) { return false; }
   // the linear: whether it can take its input in blocks, and its two passes on rows [r0, r1), whose input values and
-  // input gradient start at the block's first row (the output is the whole graph's)
+  // input gradient start at the block's first row (the output is the whole graph's, or with block_last starts there too)
   virtual bool takes_rows() const { return false; }
   virtual void forward_rows(CudaEngineImpl&, int64_t /*r0*/, int64_t /*r1*/) {}
   virtual void backward_rows(CudaEngineImpl&, int64_t /*r0*/, int64_t /*r1*/) {}
@@ -755,6 +760,16 @@ struct CudaEngineImpl {
   };
   std::vector<TSeg> tsegs;
   std::vector<int> tseg_first, tseg_last;  // per op: tiled segment starting / ending at it, or -1
+  // The last layer of a large untiled call in blocks of receivers (TM_LAST_BLOCKS). Nothing after it reads its values, so
+  // one block's backward can follow its forward, and the layer's values and their gradients, the widest left at the peak
+  // of a call, take one block's memory (last_mem, in the arena during the layer's backward). The forward pass leaves the
+  // layer out. The convolution and the linear map after it run as in any blocks of receivers, with the kernels of a whole
+  // graph, and the other ops on a view of the block's rows.
+  TSeg last;
+  int64_t last_rows = 0;  // rows in a block, 0: the layer runs as the others do
+  fp* last_mem = nullptr;
+  template <class Zero, class Prof>
+  void last_layer(const Zero& zero, Prof& prof);
   std::vector<fp*> grad_glob;              // per value: its graph-sized gradient buffer (planned values)
   bool energy_tiled = false;
   // every conv is tiled and nothing else reads Y: harmonics and dE/dY live per tile only
@@ -1008,12 +1023,22 @@ struct CudaEngineImpl {
   // Kept values live in their graph-sized keep buffers tile by tile: the current tile's rows at
   // gv.n0 * width, in the tile's own block layout, so the forward writes them and the backward reads them in
   // place (no copies). Nothing reads a keep buffer in graph row order.
-  void tile_bind(const TSeg& ts, bool on, bool bwd = false) {
+  void bind_local(const TSeg& ts, fp* base, bool bwd) {
     for (int v : ts.local) {
       const int64_t d = bwd ? ts.d_off_b[size_t(v)] : ts.d_off[size_t(v)];
-      values[size_t(v)].data.p = d >= 0 ? tile_arena.p + d : nullptr;
-      values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? tile_arena.p + ts.g_off[size_t(v)] : nullptr;
+      values[size_t(v)].data.p = d >= 0 ? base + d : nullptr;
+      values[size_t(v)].grad.p = ts.g_off[size_t(v)] >= 0 ? base + ts.g_off[size_t(v)] : nullptr;
     }
+  }
+  void bind_proxied(const TSeg& ts, fp* base, bool on) {
+    for (int v : ts.proxied) {
+      values[size_t(v)].data.p = on ? base + ts.d_off[size_t(v)] : data_cur[size_t(v)];
+      if (ts.g_off[size_t(v)] >= 0)
+        values[size_t(v)].grad.p = on ? base + ts.g_off[size_t(v)] : grad_glob[size_t(v)];
+    }
+  }
+  void tile_bind(const TSeg& ts, bool on, bool bwd = false) {
+    bind_local(ts, tile_arena.p, bwd);
     if (on) {
       const size_t ti = size_t(&ts - tsegs.data());
       const bool dev = hk_dev_tile(ti, size_t(cur_tile));  // device keep: the tile's own block (round 2)
@@ -1027,11 +1052,7 @@ struct CudaEngineImpl {
                                                           : gv.n0 * values[size_t(v)].width());
       }
     }
-    for (int v : ts.proxied) {
-      values[size_t(v)].data.p = on ? tile_arena.p + ts.d_off[size_t(v)] : data_cur[size_t(v)];
-      if (ts.g_off[size_t(v)] >= 0)
-        values[size_t(v)].grad.p = on ? tile_arena.p + ts.g_off[size_t(v)] : grad_glob[size_t(v)];
-    }
+    bind_proxied(ts, tile_arena.p, on);
   }
   // harmonics of the tile's edges into tile_y (and, in the backward pass, a zeroed tile_gy), bound as
   // value Y with the tile's first edge at row 0
@@ -1875,9 +1896,10 @@ struct MxGemm {
   fp* C;
   int64_t m, n, k;
   int slot;
+  bool ref = false;  // plain fp32, rows of scalars: lsm::Seg::ref, with the rests of B hoff after its low halves
 };
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
-                int* sh);
+                int* sh, bool rest = false);
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
@@ -1930,6 +1952,11 @@ void fuse_node_ops(CudaEngineImpl& E);
 // cuda_node_ops.cu: a plain linear read only by linears composed into them (TM_LIN_COMPOSE, #763); in program order,
 // before any plan, after fold_node_divs
 void compose_linears(CudaEngineImpl& E);
+// Whether plain fp32 computes its eligible linear layers from split fp16 products (TM_LIN_TC): 3 on SM80 and SM100, and
+// by default on an A100.
+inline bool split_linears(const CudaEngineImpl& E, int mode) {
+  return mode == 3 ? E.sm80 || E.sm100 : mode == -1 && E.sm80 && E.n_sm == 108;
+}
 // cuda_radial.cu (TM_EDGE_SUM2, #746): two edge_sum ops of one radial computed in one launch each way (after
 // compose_linears, before any plan)
 void fuse_edge_sums(CudaEngineImpl& E);

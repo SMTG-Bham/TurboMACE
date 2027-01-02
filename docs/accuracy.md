@@ -199,13 +199,6 @@ the reverse basis kernel contracts the spline values and their derivatives
 with the same 16-by-64 gradient using fp64 tensor cores. These operations
 change summation order. Deterministic mode retains the previous reductions.
 
-With `TM_LIN_TC=3` on B200, eligible fp32 linear layers split operands into
-scaled high and residual fp16 components. Three tensor products contribute
-to an fp32 sum. The specialised 128-channel kernel accumulates the leading
-product separately from the two cross terms. This omits the product of
-the two residuals and can change numerical errors. Compare to fp64 over
-a representative range of forces before adopting the option.
-
 The automatic paired fp32 and mixed forward kernels can multiply the
 radial weight by the input before accumulating angular components.
 This changes rounding. Deterministic execution retains the previous
@@ -214,6 +207,45 @@ arithmetic and accumulation order. For a complete single-element view,
 the fused reverse basis kernel can store the radial derivative in the
 unused gradient slot of the constant spherical harmonic. Check energy,
 forces and stress against the same model with exact radial evaluation.
+
+## Split fp16 linear layers
+
+An A100 computes the eligible fp32 linear layers on its fp16 tensor cores
+above 1,024 atoms. A B200 does with `TM_LIN_TC=3`, in place of the products
+of the next section. `TM_LIN_TC=0` turns this off. Each operand is scaled and split into a leading
+fp16 number and the fp16 number nearest to the rest. The leading product and
+the two cross products go to two separate fp32 sums per 32 channels. The
+product of the two rests is left out, being about 2⁻²² of the whole.
+
+The tensor cores cut off the last bits of their sums instead of rounding
+them, which would pull every result towards zero. The leading sum is
+therefore raised by one unit in the last place unless its last two bits are
+zero. That gives back the three quarters of a unit that it loses on average.
+
+Atoms of one element have nearly the same scalar features, so the rounding
+errors of their products would be nearly the same too and would add up in
+the energy. A tile of 128 atoms therefore multiplies the scalars of its
+first atom in fp64, with the weights of the fp64 model, and those of the
+others as differences from it, which are small.
+
+The table compares each setting to fp64 on a B200 over twenty systems: SrTiO₃,
+copper, TiO₂ and water with MACE-MPA-0, MACE-MP-0 and MACE-OMAT-0 medium,
+and water with MACE-OFF23 small, 1,536 to 8,640 atoms. Each entry is a mean.
+The errors of the energy and of the stress's trace are the sizes of the
+mean signed errors of each system, and forces are RMS errors as a multiple
+of those of plain fp32. An A100 has the same errors to within 5%.
+
+| | Energy (eV/atom) | Trace of the stress (eV/Å³) | Forces |
+| --- | ---: | ---: | ---: |
+| fp32 kernels of other cards | 3.9 × 10⁻⁸ | 1.7 × 10⁻⁸ | 1.00 |
+| fp32 with split products | 3.6 × 10⁻⁸ | 1.2 × 10⁻⁸ | 0.80 |
+| mixed | 1.5 × 10⁻⁷ | 6.9 × 10⁻⁸ | 1.12 |
+
+Single systems can have larger errors than with plain fp32, whose errors
+cancel in part: the energy of MACE-OMAT-0 on SrTiO₃ was 7 × 10⁻⁸ instead of
+5 × 10⁻⁸ eV/atom from fp64. MACE-OFF23 small on water had an energy error of
+1.3 × 10⁻⁸ instead of 5 × 10⁻⁹ eV/atom, and twice the largest error in the
+stress, 5 × 10⁻⁹ eV/Å³.
 
 ## fp32 linear layers on data-centre Blackwell
 
@@ -350,6 +382,10 @@ sampled error of value and slope is held to `spline_tol` relative to each
 column's maximum, as for cubic tables. When it fits `spline_mem_budget`, the
 grid is built to a tenth of `spline_tol` in fp64, for about 1.5 times the memory,
 and to half of it in fp32, where the rounding of the stored numbers comes on top.
+
+The first convolution on the CPU reads a table of the last hidden layer of the
+radial network instead of its weights, held to a quarter of these limits, which
+gives forces with the same errors.
 
 The table lists RMS errors against `radial="exact"` on the CPU over eight
 crystals, from 0.94 to 1.08 times the lattice constant (61 volumes each, 21 for
@@ -1030,10 +1066,12 @@ SM80 graph replacement keeps the current geometry, neighbour list and
 output addresses for the eager call. Capture records the same operations
 for later use. A changed key still invalidates replay.
 
-On SM80, eligible single-species fp32 spline graphs with folded density scaling
-use three TF32 products per input pair in wide linear layers. Each operand
-is split into a rounded high part and a rounded residual. The kernel sums
-the high product and both cross products in fp32. This changes rounding.
+On SM80 cards other than a whole A100, which takes the
+[split fp16 products](#split-fp16-linear-layers) there, eligible
+single-species fp32 spline graphs with folded density scaling use three TF32
+products per input pair in wide linear layers. Each operand is split into a
+rounded high part and a rounded residual. The kernel sums the high product
+and both cross products in fp32. This changes rounding.
 The species embedding and exact readout keep their usual arithmetic.
 Use `TM_LIN_TC=0` to disable the automatic choice.
 

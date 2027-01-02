@@ -70,8 +70,9 @@ set_source_files_properties(cpp/src/cpu/md_host.cpp PROPERTIES COMPILE_OPTIONS -
 set_source_files_properties(cpp/src/cpu/relax_host.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # An atom's part of a ring-polymer step rounds alike in the vector loop and its tail.
 set_source_files_properties(cpp/src/cpu/pimd_ring.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-# Fixed bond lengths and symmetry averages have the same bits in every ISA variant.
-set_source_files_properties(cpp/src/cpu/bonds_host.cpp cpp/src/cpu/symmetry_average.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+# Fixed bond lengths, internal coordinates and symmetry averages have the same bits in every ISA variant.
+set_source_files_properties(cpp/src/cpu/bonds_host.cpp cpp/src/cpu/internals_host.cpp cpp/src/cpu/symmetry_average.cpp
+                            PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 # The Nose-Hoover chains, the barostats' matrix functions and the rescaling of whole systems round alike in every ISA
 # variant.
 set_source_files_properties(cpp/src/cpu/md_chain.cpp cpp/src/cpu/md_cell.cpp cpp/src/cpu/md_couple.cpp
@@ -87,7 +88,7 @@ if(TURBOMACE_CUDA_MODULE)
   list(APPEND TM_BASE_CORES ${TURBOMACE_CUDA_MODULE_NAME})
 endif()
 foreach(tm_core ${TM_BASE_CORES})
-  nanobind_add_module(${tm_core} NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
+  nanobind_add_module(${tm_core} NB_STATIC cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp cpp/bindings/bricks_binding.cpp ${TM_CPU_SOURCES})
   target_include_directories(${tm_core} PRIVATE cpp/include)
   target_compile_options(${tm_core} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O3 -Wall -Wno-unknown-pragmas ${TM_BASE_ISA_FLAGS}>)
 endforeach()
@@ -228,7 +229,7 @@ if(TM_ISA_BUILD)
       continue()
     endif()
     nanobind_add_module(_core_${isa} NB_STATIC NB_DOMAIN turbomace_${isa}
-                        cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp ${TM_CPU_SOURCES})
+                        cpp/bindings/module.cpp cpp/bindings/engine_f32_binding.cpp cpp/bindings/bricks_binding.cpp ${TM_CPU_SOURCES})
     target_include_directories(_core_${isa} PRIVATE cpp/include)
     # 256-bit vectors: wider auto-vectorised loops are slower on Ice Lake
     target_compile_options(_core_${isa} PRIVATE

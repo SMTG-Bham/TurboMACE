@@ -204,9 +204,7 @@ def test_periodic_molecule_across_the_boundary():
 
 
 def test_batches_like_single_runs():
-    """A batch runs the position corrections until every system's residual is within the tolerance (one check for
-    the batch), so a system may take a few more sweeps than alone: trajectories agree to the solver tolerance, not
-    to rounding (as with FixBondLengths when the sweep counts differ)."""
+    """The constraints of a structure are solved as in a run of its own. The batch's forces can round otherwise."""
     a, b, d = cluster13(seed=6), cluster13(seed=7), cluster13(seed=8)
     for s in (a, b, d):
         MaxwellBoltzmannDistribution(s, temperature_K=30, rng=np.random.default_rng(3))

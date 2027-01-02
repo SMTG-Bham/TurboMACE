@@ -681,6 +681,31 @@ def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch)
 
 @pytest.mark.cuda
 @requires_cuda
+def test_cuda_md_in_tiles_takes_a_thin_skin(synthetic, monkeypatch):
+    """Large batches in tiles with ``skin="auto"`` (``_TILE_SKIN``): more lists, the trajectory of a given width."""
+    import turbomace.md.driver as drv
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    a = next(x for x in sample_structures() if x.pbc.all()) * (4, 4, 4)
+    monkeypatch.delenv("TM_MD_SYNC", raising=False)
+    monkeypatch.setattr(drv, "_CHECK_ATOMS", len(a))
+
+    def run(skin):
+        model = load(synthetic, device="cuda", precision="fp64")
+        model.engine.tile_rows = len(a) // 2
+        return MD(model, ensemble=NVE(), timestep=1.0, skin=skin, seed=3).run([a], steps=40, temperature=900,
+                                                                             return_stats=True)
+
+    (thin,), stats = run("auto")
+    (given,), kept = run(0.5)
+    assert stats.skin == drv._TILE_SKIN and kept.skin == 0.5
+    assert stats.host_syncs >= 40 and kept.rebuilds < stats.rebuilds
+    assert np.allclose(thin.atoms.positions, given.atoms.positions, rtol=0, atol=1e-8)
+
+
+@pytest.mark.cuda
+@requires_cuda
 def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
     """A speculative chunk keeps a copy of positions, velocities and forces per step (and the step graphs a ring of
     them): ``_snapshot_cap`` limits the chunk length to a quarter of the free memory (16.1M atoms had 1 GiB free and a
