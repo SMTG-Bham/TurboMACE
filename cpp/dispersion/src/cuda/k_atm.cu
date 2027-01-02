@@ -318,11 +318,19 @@ struct alignas(16) VSums {
   Real a = 0, e = 0, g = 0;
 };
 
+// Shared memory gives a warp 128 bytes at a time, each from a bank of its own, so 32 threads that read at a distance of 128
+// bytes take turns. At an odd number of 16 bytes they spread evenly over the banks.
+__host__ __device__ constexpr std::size_t spread(std::size_t bytes) { return ((bytes + 15) / 16 | 1) * 16; }
+
 // Shared memory of a lane: its inner site, the sums of that, and the rows of its outer site for every species. Few bytes
 // let more warps share the GPU, whose instructions wait for each other here.
 template <int M, class Real>
+__host__ __device__ constexpr std::size_t row_bytes(int rows) {
+  return rows == 0 ? 0 : spread(static_cast<std::size_t>(rows) * sizeof(URow<M, Real>));
+}
+template <int M, class Real>
 __host__ __device__ constexpr std::size_t lane_bytes(int rows) {
-  return sizeof(VSlot<M, Real>) + sizeof(VSums<Real>) + static_cast<std::size_t>(rows) * sizeof(URow<M, Real>);
+  return spread(sizeof(VSlot<M, Real>)) + spread(sizeof(VSums<Real>)) + row_bytes<M, Real>(rows);
 }
 constexpr int kAtmWarps = 2, kAtmBlock = kAtmWarps * kWarpSize;  // at most, for a block
 constexpr std::size_t kSharedBytes = 48 << 10;                   // that a block may take
@@ -347,8 +355,11 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   if (local_item >= item_count) return;
   const int S = m.n_species;
   unsigned char* own = shared_bytes + warp_in_block * kWarpSize * lane_bytes<M, Real>(Near ? S : 0);
-  Slot* tile = reinterpret_cast<Slot*>(own);
-  VSums<Real>* of_v = reinterpret_cast<VSums<Real>*>(tile + kWarpSize);
+  unsigned char* own_sums = own + kWarpSize * spread(sizeof(Slot));
+  const auto tile = [&](int t) -> Slot& { return *reinterpret_cast<Slot*>(own + t * spread(sizeof(Slot))); };
+  const auto of_v = [&](int t) -> VSums<Real>& {
+    return *reinterpret_cast<VSums<Real>*>(own_sums + t * spread(sizeof(VSums<Real>)));
+  };
   const long long item = item_begin + local_item;
   int lo = 0;
   int hi = g.n;
@@ -404,7 +415,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   // The outer site u of this lane.
   Slot u;
   const int atom_u = prepare(first + lane, u);
-  Row* rows = reinterpret_cast<Row*>(of_v + kWarpSize) + lane * S;
+  Row* rows = reinterpret_cast<Row*>(own_sums + kWarpSize * spread(sizeof(VSums<Real>)) + lane * row_bytes<M, Real>(S));
   const double* uu = nullptr;
   const double* duu = nullptr;
   const PairConst* pair_u = nullptr;
@@ -446,8 +457,8 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
   };
 
   for (int base = first; base < k; base += kWarpSize) {
-    const int atom_v = prepare(base + lane, tile[lane]);
-    of_v[lane] = VSums<Real>();
+    const int atom_v = prepare(base + lane, tile(lane));
+    of_v(lane) = VSums<Real>();
     VSums<Real> part;  // of u with the sites of this tile
     // The sites of the tile that this lane takes: each pair of sites once.
     unsigned wanted = __ballot_sync(kAllLanes, atom_v >= 0);
@@ -460,7 +471,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
     for (int step = 0; step < kWarpSize; ++step) {
       const int t = (lane + step) & (kWarpSize - 1);
       if (wanted >> t & 1u) {
-        const Slot& at = tile[t];
+        const Slot& at = tile(t);
         const Vector<Real> dv = at.d;
         const Real r2v = at.r2;
         const Vector<Real> duv{dv.x - u.d.x, dv.y - u.d.y, dv.z - u.d.z};
@@ -500,7 +511,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
             const Real angle = ratio * (bc * pa);
             const Real e = fma(strength, angle, strength);
             part.e += e;
-            VSums<Real> out = of_v[t];
+            VSums<Real> out = of_v(t);
             out.e += e;
             if (Derivatives) {
               // dE/d(r^2) of a side is scale (dabc / d(r^2)) + rest / r^2; twice that is s
@@ -524,7 +535,7 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
               part.g = fma(by_c6, dot<M>(r.du, v.w), part.g);
               out.g = fma(by_c6, dot<M>(r.u, v.dw), out.g);
             }
-            if (Sides) of_v[t] = out;
+            if (Sides) of_v(t) = out;
           }
         }
       }
@@ -538,14 +549,14 @@ atm_canonical_kernel(GeometryView g, ModelView m, GraphView graph, Limits<Real> 
       of_u.b.z += part.b.z;
       of_u.g += part.g;
     }
-    if (Sides && atom_v >= 0 && of_v[lane].e != 0) {
-      const VSums<Real>& s = of_v[lane];
+    if (Sides && atom_v >= 0 && of_v(lane).e != 0) {
+      const VSums<Real>& s = of_v(lane);
       VSums<double> sums;
       sums.b = {s.b.x, s.b.y, s.b.z};
       sums.a = s.a;
       sums.e = s.e;
       sums.g = s.g;
-      finish(atom_v, tile[lane], sums);
+      finish(atom_v, tile(lane), sums);
     }
     __syncwarp();
   }
