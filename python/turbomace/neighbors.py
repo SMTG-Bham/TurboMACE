@@ -1812,6 +1812,8 @@ class SkinGraphBuilder:
         self.device_lists = 0
         self.wider = None
         self._ref = None
+        self._reused = False  # the last call took the list of the one before
+        self._kept = None  # TurboMACE._keep_list: the list as the CPU engine takes it
         self._ase_midpoint_used = False
 
     def __copy__(self):
@@ -1820,6 +1822,7 @@ class SkinGraphBuilder:
         new = type(self).__new__(type(self))
         new.__dict__.update(self.__dict__)
         new.n_builds, new.version, new._ref = 0, -1, None
+        new._reused, new._kept = False, None
         new._ase_midpoint_used = False
         new.__dict__.pop("_small_motion", None)
         return new
@@ -1851,7 +1854,7 @@ class SkinGraphBuilder:
             radius = self.cutoff + self.skin
             if same_cell:
                 reference_pos = ref["pos"]
-                if ((self._cuda or len(pos) >= 512) and pos.flags.c_contiguous and reference_pos.flags.c_contiguous
+                if (pos.flags.c_contiguous and reference_pos.flags.c_contiguous
                         and np.isfinite(radius)):
                     from . import _core
 
@@ -1923,6 +1926,18 @@ class SkinGraphBuilder:
             return False
         return bool(stretch > largest * np.sqrt(np.finfo(float).eps)
                     and stretch * radius - relative > self.cutoff + guard)
+
+    def _fixed_cell_bound(self, atoms):
+        """The list holds while twice the largest displacement stays below this and the cell is the one of ``atoms``:
+        the first bound of :meth:`reusable`. ``None`` if the list was made in another cell."""
+        ref = self._ref
+        if np.asarray(atoms.cell.array, dtype=np.float64).tobytes() != ref["cell"].tobytes():
+            return None
+        if not isinstance(ref["cinv"], np.ndarray):
+            return self.skin
+        if ref["condition"] * np.sqrt(np.finfo(float).eps) >= 1 or not np.isfinite(self.cutoff + self.skin):
+            return None
+        return self._ase_limit(ref, self.skin)
 
     def __call__(self, atoms):
         """Return ``(graph, cell, pbc)`` for one structure, like :func:`build_graph`.
@@ -2256,7 +2271,9 @@ class SkinGraphBuilder:
         cell = np.asarray(atoms.cell.array, dtype=np.float64)
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
-        if not self.reusable(atoms):
+        self._reused = self.reusable(atoms)
+        if not self._reused:
+            self._kept = None
             self._size_skin(atoms.numbers, cell, pbc)
             device = self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on()
             anchor = None
