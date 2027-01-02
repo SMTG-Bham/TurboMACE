@@ -572,6 +572,32 @@ def test_d4_cholesky_matches_dense_lu(monkeypatch, n, periodic):
         np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-12)
 
 
+@pytest.mark.parametrize("charge", [0., -1.])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_d4_nearly_singular_unbordered_matrix(monkeypatch, charge, reverse):
+    """The uniform response of SiC diverges while the bordered solve stays well conditioned."""
+    config = Dispersion(model="d4", method="pbe", atm=False, cutoff=SHORT)
+    numbers = np.array([6, 14] if reverse else [14, 6], dtype=np.int32)
+    for name in ("TM_EEQ_MINRES", "TM_EEQ_CHOLESKY", "TM_EEQ_MAX_BYTES", "TM_EEQ_VECTORS"):
+        monkeypatch.delenv(name, raising=False)
+    context = config.create_context(numbers, device="cpu", charge=charge)
+    with monkeypatch.context() as patch:
+        patch.setenv("TM_EEQ_CHOLESKY", "0")
+        lu = config.create_context(numbers, device="cpu", charge=charge)
+    # Reuse the context through both solver transitions. A total of zero can hide
+    # opposite errors in the two charges, including in the less extreme case.
+    for a in (2.2, 1.97002909, 1.97002908555, 1.9700290855405778, 2.2):
+        cell = a * (np.ones((3, 3)) - np.eye(3))
+        positions = np.array([[0.] * 3, [a / 2] * 3])
+        args = (positions, cell, [True] * 3, True, True, True)
+        got, ref = context.evaluate(*args), lu.evaluate(*args)
+        _close(got, ref, KEYS + ("charges",), rtol=1e-11, atol=1e-12)
+        np.testing.assert_allclose(got["charges"].sum(), charge, atol=1e-12, rtol=0)
+        assert context.info["eeq_cholesky"] == (a == 2.2)
+        if a != 2.2:
+            assert context.info["eeq_matrix_bytes"] == 72
+
+
 def test_d4_without_a_definite_matrix_or_memory_for_it_takes_the_lu(monkeypatch):
     cell = 1.785 * (np.ones((3, 3)) - np.eye(3))  # primitive diamond, where dftd4's sums have not converged
     numbers, positions = np.array([6, 6], dtype=np.int32), np.array([[0.0] * 3, [0.8925] * 3])
