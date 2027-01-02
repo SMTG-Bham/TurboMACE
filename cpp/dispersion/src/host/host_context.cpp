@@ -3004,6 +3004,9 @@ struct D4HostContext::Impl {
     };
     double* k = nullptr;
     if (cholesky) {
+      // The preceding cell may have needed the dense LU. Release it before
+      // allocating the packed factor, as on the reverse transition below.
+      std::vector<double>().swap(kmat);
       charge_matrix.resize(n);
       // Raises the eigenvalue of a uniform charge (host_cholesky.hpp) by kShift times the mean diagonal element of
       // atoms far apart, which is enough down to some 3 A^3 per atom.
