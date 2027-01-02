@@ -1,7 +1,8 @@
 // Every shape of the instruction-level conv receiver kernel (recv_block in cpp/src/cpu/conv_host.hpp)
 // against a plain reference in long double: channel counts with whole vectors, an odd number of vectors and a
 // scalar tail, with and without the first-writer store. The same for the kernel that evaluates the weights from the
-// spline row itself (row_block), with and without the sender term. tests/backends/test_kernel_conv_fuse.py compiles it
+// spline row itself (row_block), with and without the sender term, and for the one that takes all pairs of an
+// instruction at once (pass_instr). tests/backends/test_kernel_conv_fuse.py compiles it
 // per precision (-DTM_CPU_F32) and with the flags of each ISA build.
 #include "conv_host.hpp"
 
@@ -200,6 +201,62 @@ static int check_lane_order() {
 }
 #endif
 
+#ifdef TM_CONV_TILE_ZMM_BUILD
+// pass_instr on a plain cubic or a B-spline row against the same sums in long double.
+static int check_pass(int d1, int d2, uint64_t mask, bool send, bool bs, int64_t C, std::mt19937& rng) {
+  const PassFn fn = (bs ? pass_fns<TileZ, BsplineRow<TileZ>>(d1, d2, mask) : pass_fns<TileZ, CubicRow<TileZ>>(d1, d2, mask))[send];
+  if (!fn) {
+    std::printf("no kernel for %dx%d, pairs %llx\n", d1, d2, (unsigned long long)mask);
+    return 1;
+  }
+  std::uniform_real_distribution<double> uni(-1.0, 1.0);
+  const auto fill = [&](size_t n) {
+    std::vector<real> v(n);
+    for (real& x : v) x = real(uni(rng));
+    return v;
+  };
+  const int nk = __builtin_popcountll(mask);
+  const int64_t woff = 32, st = 2 * (woff + C);
+  const std::vector<real> h = fill(size_t(d1 * C)), go = fill(size_t(d2 * C)), T = fill(size_t(nk)), row = fill(size_t(6 * st));
+  std::vector<real> gh = fill(size_t(d1 * C)), gt(size_t(nk + 3), real(-77));
+  std::vector<long double> rgh(gh.begin(), gh.end()), rt(size_t(nk + 1));
+  RowRef a;
+  a.row = row.data(), a.plain = true, a.n_out = st, a.woff = woff;
+  for (real& x : a.t) x = real(uni(rng));
+  fn(h.data(), go.data(), T.data(), a, gt.data(), send ? gh.data() : nullptr, C);
+  for (int64_t u = 0; u < C; ++u) {
+    const auto at = [&](int k, int64_t off = 0) { return (long double)row[size_t(k * st + off + woff + u)]; };
+    const long double t = a.t[0];
+    long double w = at(0) + t * (at(1) + t * (at(2) + t * at(3))), dw = at(1) + t * (2 * at(2) + 3 * t * at(3));
+    if (bs) {
+      const bool fp32 = sizeof(real) == 4;  // c of the third row and the differences, or c
+      w = fp32 ? at(2) : 0.0L, dw = 0;
+      for (int k = 0; k < (fp32 ? 5 : 6); ++k) {
+        w += a.t[k] * at(k, fp32 ? st / 2 : 0);
+        dw += a.t[6 + k] * at(k, fp32 ? st / 2 : 0);
+      }
+    }
+    int k = 0;
+    for (int M = 0; M < d2; ++M)
+      for (int m = 0; m < d1; ++m) {
+        if (!(mask >> (M * d1 + m) & 1)) continue;
+        const long double x = h[size_t(m * C + u)], y = go[size_t(M * C + u)];
+        rt[size_t(k)] += w * x * y;
+        rt[size_t(nk)] += dw * x * y * T[size_t(k)];
+        if (send) rgh[size_t(m * C + u)] += w * y * T[size_t(k)];
+        ++k;
+      }
+  }
+  const long double tol = (sizeof(real) == 4 ? 2e-5L : 1e-13L) * (std::sqrt((long double)C) * nk + 1);
+  int bad = 0;
+  for (int k = 0; k <= nk; ++k) bad += std::fabs(gt[size_t(k)] - rt[size_t(k)]) > tol;
+  for (size_t i = 0; i < gh.size(); ++i) bad += std::fabs(gh[i] - rgh[i]) > tol;
+  bad += gt[size_t(nk + 1)] != real(-77);
+  if (bad) std::printf("%dx%d, pairs %llx, sender %d, B-spline %d: %d wrong values\n", d1, d2, (unsigned long long)mask, send, bs, bad);
+  return bad;
+}
+#endif
+
 static int run() {
   std::mt19937 rng(287);
   int bad = 0, shapes = 0;
@@ -220,6 +277,14 @@ static int run() {
           for (RowKind k : {kPacked, kPlain, kBspline}) bad += check_row_shape<TileY>(nh, np, st != 0, k, C, rng);
       }
     }
+#ifdef TM_CONV_TILE_ZMM_BUILD
+  const struct { int d1, d2; uint64_t mask; } patterns[] = {
+      {1, 1, 0x1}, {1, 3, 0x7}, {1, 5, 0x1F}, {1, 7, 0x7F}, {3, 1, 0x7},
+      {3, 3, 0x111}, {3, 3, 0x1FF}, {3, 5, 0x5DDD}, {3, 5, 0x7FFF}, {3, 7, 0x17FFFD}};
+  for (const auto& p : patterns)
+    for (int k = 0; k < 4; ++k)
+      for (int64_t C : {64, 96}) bad += check_pass(p.d1, p.d2, p.mask, k & 1, k & 2, C, rng);
+#endif
   // the schedule only forms blocks of these shapes; anything else has no kernel
   if (recv_block_fn<true, TileY>(kRecvMaxPairs + 1, 1) || recv_block_fn<false, TileY>(1, kRecvMaxPartners + 1) ||
       recv_block_fn<false, TileY>(2, 6) || row_block_fn<true, TileY>(2, 6)) {

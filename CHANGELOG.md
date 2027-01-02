@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The backward pass of the convolution on CPUs reads less memory and forms the radial weights of an edge once. An edge's
+  term of the sender gradient is now formed next to its receiver's gradient and summed over blocks of atoms, and builds
+  with AVX-512 take all pairs of an instruction in one kernel. Results change by rounding.
+  `TM_CONV_SEND_ROWS=0` and `TM_CONV_PASS=0` turn the two off.
 - MACE-MP-0 small and medium need less time and memory on CUDA in fp64, and in LAMMPS with CUDA. On a B200 the medium
   model runs 1.8 to 2.5 times as fast in fp64 for 320 to 40,000 atoms, and the GPU memory at 40,000 atoms falls from
   5,228 to 4,082 MiB. In LAMMPS it runs 1.9 to 2.3 times as fast in fp32 and fp64 with 5 to 12% less GPU memory. The
