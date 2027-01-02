@@ -1756,8 +1756,7 @@ struct CConv : COp {
     recv_wide[0] = recv_wider[0] = recv_k_off[0] = recv_k_nobounds[0] = false;
     fwd_bounds_off[0] = l0_bounds_off = gx_off[0][0] = gx_off[1][0] = alch_k_off[0] = alch_k_nobounds[0] = false;
   }
-  // The fp32 forward with shared angular products reads rows of half the size (k_pack_rows) where their values are
-  // within kPackTol of the cubic's, relative to the column's maximum and with the rounding of fp32, and where both
+  // The fp32 forward reads rows of half the size (k_pack_rows) where their values are within kPackTol of the cubic's, relative to the column's maximum and with the rounding of fp32, and where both
   // tables fit the budget. The receivers need the slope too and keep the float4 rows.
   static constexpr float kPackTol = 2e-7f;
   bool pack_jit = false, pack_off = false;  // the module reads them; the table could not be packed
@@ -1766,7 +1765,8 @@ struct CConv : COp {
   static int64_t pack_stride(int64_t ncol) { return (2 * ncol + 2 + 31) / 32 * 32; }
   bool pack_want(const CudaEngineImpl& E) const {
     static const bool on = env_on("TM_CONV_PACK");
-    return on && !pack_off && sizeof(fp) == sizeof(float) && lean_jit && !bspl_jit && !E.mixed && E.opt.spline_tol >= 1e-7;
+    return on && !pack_off && sizeof(fp) == sizeof(float) && input_has_l() && one_path_blocks() && !bspl_jit && !E.mixed &&
+           E.opt.spline_tol >= 1e-7;
   }
   // false: this table cannot be packed
   bool pack_build(CudaEngineImpl& E) {
@@ -4392,6 +4392,27 @@ struct CConv : COp {
         }
   }
 
+  // No two paths share an output block, so that a block can be scaled behind the sums
+  bool one_path_blocks() const {
+    std::set<int> seen;
+    for (const auto& I : host.ins)
+      if (!seen.insert(int(I.out_block)).second) return false;
+    return true;
+  }
+  // after the loop over the pairs, without gen_lean_out: the scale of each column of the half-size rows
+  template <class Base>
+  void gen_pack_out(std::ostringstream& o, const std::vector<int>& sel, int cpt, Base base, bool cguard = false) const {
+    for (int ii : sel) {
+      const int b = int(host.ins[size_t(ii)].out_block), d = 2 * host.ir_out.b[size_t(b)].l + 1;
+      for (int cc = 0; cc < cpt; ++cc) {
+        o << "  {\n    const fp size = " << (cguard ? "u + " + std::to_string(32 * cc) + " < C ? " : "") << "sp.mxt["
+          << packed_col(ii, cc) << " - PKS]" << (cguard ? " : (fp)0" : "") << ";\n";
+        for (int m = 0; m < d; ++m) o << "    acc[" << cc << "][" << base(b) + m << "] *= size;\n";
+        o << "  }\n";
+      }
+    }
+  }
+
   // a path's column in the half-size rows
   std::string packed_col(int ii, int cc) const {
     return std::to_string(host.ins[size_t(ii)].w_off - w_cols().first) + "LL + u + " + std::to_string(32 * cc);
@@ -6190,7 +6211,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     std::vector<TV> tv;
     const auto cg = cg_plan(NY, sel);
     const auto lean = lean_plan(NY, wm, sel, true, !wide);
-    const bool packed = lean && pack_jit, pf = fwd_pf() && !packed;
+    const bool packed = !wm && !compact && pack_jit, pf = fwd_pf() && !packed;
     for (const auto& [f, k] : lean.pair) tv.push_back({-1, 0, 0, {{f, k}}});
     for (int ii : sel) {
       if (lean) break;
@@ -6525,6 +6546,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     o << "      rest = nxt;\n    }\n  }\n";
     if (lean) gen_lean_out(o, lean, cpt, [&](int b) { return lbase.at(b); }, packed);
+    else if (packed) gen_pack_out(o, sel, cpt, [&](int b) { return lbase.at(b); }, cguard);
     // For a fixed pair only the odd warp stores a partial sum. Map
     // both warps to one slot, halving the reduction buffer to 40 KiB.
     o << R"SRC(  if (J > 1) {
@@ -6680,8 +6702,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // once for all outputs that use the same input component.
     const auto cg = cg_plan(NY, sel);
     const auto lean = lean_plan(NY, wm, sel, false);
-    // (the variants that keep a row's coefficients, and the metadata warp, read the cubic)
-    const bool packed = lean && pack_jit && !cache && !md;
+    const bool packed = !wm && pack_jit;
     const bool scale_input = !lean && cg.high.empty() && (factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
                              mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT")));
     // Leave room for the saved coefficient row and per-lane edge records.
@@ -6759,7 +6780,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Each warp or half warp visits its own ordered edge list.
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
-    if (keep_row) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
+    if (keep_row)
+      o << "  const " << (packed ? "float2* previous = nullptr; float2" : "fp* previous = nullptr; float4") << " coeff[" << sel.size()
+        << "];\n";
     const bool ordered = md || tile || cache || trim || (paired && ordered_pair());
     // SM86 half-warps and ordered SM100 mixed kernels read the
     // receiver's float4 table. Other mixed kernels keep compact midpoint rows.
@@ -6794,8 +6817,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const int s = __shfl_sync(mask, sender, src);
       const long long e = __shfl_sync(mask, edge, src);
       const fp t = __shfl_sync(mask, local_t, src);
-      const fp* row = sp.table + (long long)q * 4 * sp.n_out;
 )SRC";
+      o << (packed ? "      const PackEdge at(sp.mxt, q, t);\n" : "      const fp* row = sp.table + (long long)q * 4 * sp.n_out;\n");
     } else if (cache) {
       // Keep identical spline intervals together even when several warps
       // share a row. A padded warp must still reach the reduction barrier.
@@ -6827,14 +6850,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const int s = __shfl_sync(mask, sender, slot, width);
     const long long e = __shfl_sync(mask, edge, slot, width);
     const fp t = __shfl_sync(mask, local_t, slot, width);
-    const fp* row = sp.table + (long long)q * 4 * sp.n_out;
 )SRC";
+      o << (packed ? "    const PackEdge at(sp.mxt, q, t);\n" : "    const fp* row = sp.table + (long long)q * 4 * sp.n_out;\n");
     } else if (gather) {
       o << R"SRC(  const long long e_end = valid ? rows.end[n] : 0;
   const long long e_beg = valid ? rows.begin[n] + jj : 0;
 )SRC";
       gen_edge_tile(o, false);
-      o << (hm ? "      const fp* row = sp.mxt + q * MXS;\n"
+      o << (packed ? "      const PackEdge at(sp.mxt, q, t);\n"
+            : hm ? "      const fp* row = sp.mxt + q * MXS;\n"
                : "      const fp* row = sp.table + q * 4 * sp.n_out;\n");
     } else if (tile) {
       // loc_run supplies the aligned sender and spline rows and the index
@@ -6931,7 +6955,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
 )SRC";
       o << "    const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;\n";
-    } else if (packed && !ordered) {
+    } else if (packed && !ordered && !gather) {
       o << R"SRC(    long long q_ = q_c;
     if (lq) {
       if (q_c < 0) continue;
@@ -6952,10 +6976,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
     }
     if (keep_row) {
-      o << "    if (row != previous) {\n      previous = row;\n";
+      const std::string row = packed ? "at.row" : "row";
+      o << "    if (" << row << " != previous) {\n      previous = " << row << ";\n";
       for (int ii : sel)
-        o << "      coeff[" << ii << "] = reinterpret_cast<const float4*>(row)[" << host.ins[size_t(ii)].w_off
-          << "LL + u];\n";
+        if (packed) o << "      coeff[" << ii << "] = at.row[" << packed_col(ii, 0) << "];\n";
+        else o << "      coeff[" << ii << "] = reinterpret_cast<const float4*>(row)[" << host.ins[size_t(ii)].w_off
+               << "LL + u];\n";
       o << "    }\n";
     }
     // every load of the edge first: the weights of each path, then each (input block, component) once
@@ -6970,6 +6996,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else if (hm)
           o << "mx_w(row, " << I.w_off << "LL + u + " << 32 * cc << ", sm_, su2_, su3_);\n";
+        else if (packed && keep_row)
+          o << "at.weight(coeff[" << ii << "]);\n";
         else if (packed)
           o << "at.weight(at.row[" << packed_col(ii, cc) << "]);\n";
         else if (keep_row) {
@@ -7059,6 +7087,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "  }\n";
     if (md || gather || tile) o << "  }\n";
     if (lean) gen_lean_out(o, lean, cpt, [&](int b) { return lbase.at(b); }, packed);
+    else if (packed) gen_pack_out(o, sel, cpt, [&](int b) { return lbase.at(b); });
     if (!md && !reuse && !tile) o << R"SRC(  if (J > 1) {
     extern __shared__ __align__(16) unsigned char tm_fwd_red[];
     fp* red = (fp*)tm_fwd_red;

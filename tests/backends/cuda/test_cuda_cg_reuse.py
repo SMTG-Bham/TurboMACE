@@ -52,15 +52,15 @@ def test_shared_angular_products(stage):
         np.testing.assert_allclose(values, reference, atol=tol, rtol=tol)
 
 
-@pytest.mark.parametrize("stage", ["0", "1"])
-def test_half_size_rows(stage):
+@pytest.mark.parametrize(("stage", "lean"), [("0", "0"), ("0", "1"), ("1", "1")])
+def test_half_size_rows(stage, lean):
     def run(flag):
-        env = {"TM_CONV_PACK": flag, "TM_FWD_STAGE": stage, "TM_DETERMINISTIC": "1"}
+        env = {"TM_CONV_PACK": flag, "TM_CONV_LEAN": lean, "TM_FWD_STAGE": stage, "TM_DETERMINISTIC": "1"}
         return cuda_conv_child.run(
             tuple(sorted(env.items())),
             (("residual", ""), ("three_layers", "")),
             ((0.0, 1), (0.8, 2)),
-            ("TM_CG_REUSE", "TM_CONV_ATOMIC", "TM_CONV_LEAN", "TM_CONV_SPLIT", "TM_RECV_K", "TM_JIT"),
+            ("TM_CG_REUSE", "TM_CONV_ATOMIC", "TM_CONV_SPLIT", "TM_RECV_K", "TM_JIT"),
         )
 
     cubic, packed = run("0"), run("1")

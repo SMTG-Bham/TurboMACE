@@ -127,7 +127,7 @@ on a three-atom Si₂O structure.
 
 ## Half-size forward records
 
-The fp32 forward kernels with shared angular products read a second copy
+The fp32 forward kernels of layers with l > 0 features read a second copy
 of their radial columns. Each half of a cubic interval holds a quadratic
 about its middle: the value as a float, and 20 bits of the slope and 12 of
 the curvature in one word. The cubic term is replaced by the multiple of
