@@ -1097,6 +1097,20 @@ in fp64, and a step takes 229 instead of 228 ms and 402 instead of 401 ms. On th
 tiles, and a step takes 683 instead of 1,025 ms. Below 131,072 atoms nothing changes unless memory is short: two
 blocks cost 0.5 to 2.4% at 20,480 atoms and eight blocks 4 to 12%.
 
+The last layer of these calls also runs its forward and backward passes in the same blocks
+([`TM_LAST_BLOCKS`](reference/configuration.md)). MACE-MPA-0 and SrTiO₃ with a new neighbour list in every call, peak of
+the whole GPU, measured on 2 January 2027:
+
+| GPU | Precision | Atoms | Blocks | ms, one pass | ms, in blocks | MiB, one pass | MiB, in blocks |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| B200 | fp32 | 135,000 | 2 | 53.3 | 53.8 | 9,103 | 8,599 |
+| B200 | fp32 | 274,360 | 4 | 108.5 | 108.9 | 15,133 | 13,559 |
+| B200 | fp32 | 486,680 | 7 | 193.6 | 193.6 | 24,363 | 21,157 |
+| B200 | fp64 | 135,000 | 2 | 92.0 | 92.3 | 14,787 | 13,779 |
+| B200 | fp64 | 196,520 | 2 | 133.3 | 133.9 | 20,479 | 19,009 |
+| A100, 40 GB | fp32 | 274,360 | 4 | 325.6 | 327.1 | 14,556 | 12,982 |
+| A100, 40 GB | fp64 | 135,000 | 2 | 276.9 | 278.0 | 15,470 | 14,462 |
+
 ![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
 
 Largest completed SrTiO₃ cells on one A100. Every bar is a three-call result.

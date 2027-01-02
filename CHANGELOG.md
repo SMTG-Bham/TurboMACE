@@ -85,6 +85,15 @@
   water need 7.9 instead of 29.1 GiB. Beside a model in `fp32` or `mixed` the terms of the pairs are evaluated in single
   precision and added up in double. That changes energies by about 1e-9 eV/atom and forces by up to 5e-8 eV/Å, and
   `TM_D3_FP32=0` keeps double. Otherwise results change by rounding. `TM_D3_LIST=1` keeps the list.
+- D3(BJ) of structures of 1,000 to 4,000 atoms on CUDA takes the atom pairs in tiles and stores no sums for them. An MD
+  step of MACE-MPA-0 with D3 takes 7 to 22% less time on a B200 in fp32 (6 to 17% in fp64), and structures of 1,080 to
+  1,715 atoms need 90 to 226 MiB less. A batch whose smallest structure has 1,000 atoms takes one set of kernels for all
+  of them. Results change by rounding. `TM_D3_TILES` sets the number of atoms from which tiles are used.
+- D3(BJ) of structures below 1,000 atoms on CUDA shares the periodic images of an atom pair among up to 32 threads, as
+  many as keep the GPU busy, and evaluates them in single precision beside a model in `fp32` or `mixed`. An evaluation
+  takes 5 to 52% less time on a B200 and 18 to 48% less on an A100 beside such a model, and up to 51 and 38% less in
+  `fp64`. Single precision changes forces by up to 2e-8 eV/Å and energies by up to 5e-8 eV/atom, and `TM_D3_FP32=0`
+  keeps double. Otherwise results change by rounding.
 - MD with D2 or D3 uses the wide skin of the model's neighbour list, as MD without them does, and builds the list less
   often.
 - Atoms need less memory: node arrays take 38.7 instead of 46.7 KB per atom for MACE-MPA-0 on CUDA in fp32 without
@@ -127,6 +136,10 @@
   `TM_CONV_BLOCKS` for another number of blocks. On a B200, SrTiO3 with 625,000 atoms takes 27.3 instead of 36.6 GiB
   with MACE-MPA-0 in fp32 and 46.0 instead of 64.6 GiB in fp64, and cells of up to 3.89 instead of 2.76 (fp32) and
   2.11 instead of 1.44 million atoms (fp64) run without tiles. Steps take up to 0.8% longer.
+- CUDA calls of 131,072 atoms and more that fit without tiles need less memory. The last layer runs forward and then
+  backward for one block of atoms after the other, so its features and their gradients take the memory of one block.
+  With MACE-MPA-0 on a B200, 486,680 atoms take 20.7 instead of 23.8 GiB in fp32 and 196,520 atoms 18.6 instead of
+  20.0 GiB in fp64, at most 0.5% slower. Energies per atom keep their bits. `TM_LAST_BLOCKS=0` runs the layer as before.
 - Cells that run in tiles on CUDA need less memory. With MACE-MPA-0 on a B200 the peak falls from 114 to 74 GiB for
   5,000,000 atoms of SrTiO₃ in fp32, and from 122 to 80 GiB for 2,560,000 atoms in fp64, with the same time per call.
   10,985,000 atoms in fp32 and 5,000,000 in fp64 no longer keep 74 GiB in host memory and take 13% less time. The last
@@ -2483,6 +2496,12 @@
 
 ### Fixes
 
+- `domains=` over several ranks raises `NotImplementedError` for a model with a dispersion correction. Polar, MACELES
+  and MACEField models ran without an error and returned wrong energies and forces: each rank evaluated the correction
+  for its own atoms and ghosts as if they filled the whole cell. For 512 molecules of water on two ranks, D3 was off by
+  0.3 eV of 51 eV and forces by up to 0.02 eV/Å. Release 0.1.1 is affected with polar and MACELES models on CUDA: run
+  them on one GPU without `domains=` there, or without the correction. Other models raised an error about the
+  periodicity. With one rank, all models now give the result of `compute`.
 - A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,

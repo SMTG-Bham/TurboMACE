@@ -185,7 +185,8 @@ def test_cuda_state_prefers_one_evaluator_for_the_batch(monkeypatch):
     """D3 without the three-body term takes one native evaluator, kept while the atoms are the same; a cell it refuses,
     another form of the correction or TM_D3_IMAGES=0 take a context per system."""
     class Batch:
-        max_atoms, refuse = 2, False
+        refuse = False
+        max_atoms = staticmethod(lambda smallest: 2)
         supports = staticmethod(lambda parameters: parameters["s9"] == 0.0)
 
         def __init__(self, numbers, system, n_systems, parameters, device):
@@ -235,7 +236,7 @@ def test_cuda_batch_replacement_releases_previous_evaluator_first(monkeypatch):
     built = []
 
     class Batch:
-        max_atoms = 8
+        max_atoms = staticmethod(lambda smallest: 8)
         supports = staticmethod(lambda parameters: True)
 
         def __init__(self, numbers, system, n_systems, parameters, device):
