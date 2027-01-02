@@ -142,6 +142,54 @@ def test_cpu_domains_refuse_nccl_and_metal():
         DomainSystem(SimpleNamespace(device="mps", is_cuda=False, is_metal=True), atoms, SimpleNamespace(nccl=False))
 
 
+def _with_dispersion(tmp_path):
+    from support.helpers import make_model
+
+    import turbomace
+    from turbomace.export.mace_export import export_model
+
+    path = str(tmp_path / "model.tmace")
+    export_model(make_model()).save(path)
+    return turbomace.load(path, device="cpu", precision="fp64",
+                          dispersion=turbomace.Dispersion(model="d3", method="pbe"))
+
+
+@pytest.mark.parametrize("polar", [None, {"total_charge": 0.0, "total_spin": 1.0}])
+def test_domains_refuse_dispersion_over_several_ranks(tmp_path, polar):
+    """A rank holds its own atoms and the ghosts within the model's cutoff, too few for D3. Models with inputs of the
+    structure (polar, MACELES, MACEField) got the energy of those atoms in the whole cell."""
+    from types import SimpleNamespace
+
+    from turbomace.domain_decomposition import DomainSystem
+
+    with pytest.raises(NotImplementedError, match="dispersion correction over several ranks"):
+        DomainSystem(_with_dispersion(tmp_path), SimpleNamespace(grid=None),
+                     SimpleNamespace(nccl=False, size=2, rank=0), polar=polar)
+
+
+def test_one_domain_with_dispersion_matches_compute(tmp_path):
+    import torch.distributed as dist
+
+    from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid
+
+    tm = _with_dispersion(tmp_path)
+    at = domain_structure()[:1000]
+    at.set_cell(domain_structure().cell)
+    created = not dist.is_initialized()
+    if created:
+        dist.init_process_group("gloo", store=dist.HashStore(), rank=0, world_size=1)
+    try:
+        atoms = DistributedAtoms.from_replicated(at, Grid(at.cell.array, 1, tm.r_max + SKIN), 0, "cpu")
+        got = DomainSystem(tm, atoms, Comm(), skin=SKIN).compute()
+    finally:
+        if created:
+            dist.destroy_process_group()
+    ref = tm.compute(at)
+    assert abs(got["energy"] - float(ref["energy"])) <= 1e-11 * abs(float(ref["energy"]))
+    assert np.abs(got["forces"].numpy() - ref["forces"][atoms.ids.numpy()]).max() <= 1e-10
+    assert np.abs(np.asarray(got["stress"]) - ref["stress"]).max() <= 1e-12
+
+
 # --------------------------------------------------------------------------------------------------- long-range models
 
 def _polar_structure(rattle=0.0):

@@ -55,6 +55,7 @@
 #include "../core/lattice.hpp"
 #include "../core/neighbor_reuse.hpp"
 #include "../core/pair_constants.hpp"
+#include "host_columns.hpp"
 #include "host_image_sums.hpp"
 #include "host_simd.hpp"
 #include "vanderfast/error.hpp"
@@ -2266,15 +2267,22 @@ struct D3HostContext::Impl {
       return result;
     }
     StageTimer timer("d3", n);
-    // The pair term and the coordination numbers over atom pairs and images (HostImageSums), or over the lists.
-    const bool by_image = host.image_sums && m.damping == 0 && parameters.pair_active() &&
-                          images.prepare(lattice, n, parameters.cutoffs.cn, parameters.cutoffs.disp2);
+    // The pair term and the coordination numbers over atom pairs and images (HostImageSums), over sorted columns of
+    // atoms (HostColumnSums), or over the lists.
+    const bool counted = m.damping != D3Parameters::kD2;  // DFT-D2 has no coordination numbers
+    const double cn_cutoff = parameters.cutoffs.cn, disp2_cutoff = parameters.cutoffs.disp2;
+    const bool images_apply = host.image_sums && m.damping == 0 && parameters.pair_active();
+    const bool by_image = images_apply && (!host.columns || n < HostImageSums::few_atoms()) &&
+                          images.prepare(lattice, n, cn_cutoff, disp2_cutoff);
+    const bool by_column = !by_image && host.columns && parameters.pair_active() &&
+                           columns.prepare(lattice, geometry.positions, species, m.S,
+                                           counted ? std::max(cn_cutoff, disp2_cutoff) : disp2_cutoff);
+    const bool listed = !by_image && !by_column;
     const std::array<double, kViews> radius{
-        // DFT-D2 has no coordination numbers: an empty first view
-        by_image || parameters.damping == D3Parameters::kD2 ? 0.0 : parameters.cutoffs.cn + skin,
-        !by_image && parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
+        listed && counted ? parameters.cutoffs.cn + skin : 0.0,
+        listed && parameters.pair_active() ? parameters.cutoffs.disp2 + skin : 0.0,
         parameters.atm_active() ? parameters.cutoffs.disp3 + skin : 0.0};
-    if (!by_image || parameters.atm_active()) {
+    if (listed || parameters.atm_active()) {
       neighbors.ensure(geometry, lattice, radius, skin, result.info, stats);
     } else {
       neighbors.release();
@@ -2293,8 +2301,11 @@ struct D3HostContext::Impl {
     const ImageSumParameters pairs{m.pair.data(), m.S, m.s6, m.s8, m.cn_cutoff2, m.disp2_cutoff2};
     std::array<double, 6> tensor{};  // the virial of the sums over images
     if (by_image && images.count(x, species, pairs, derivatives, result.has_virial, cn.data())) reject_coincident();
+    const ColumnSumParameters sums{m.pair.data(),   m.S,       m.s6,     m.s8,     m.cn_cutoff2,
+                                   m.disp2_cutoff2, m.damping, m.alpha6, m.alpha8, m.steep};
+    if (by_column && counted && columns.count(sums, cn.data())) reject_coincident();
 #pragma omp parallel for schedule(dynamic, 16)
-    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(by_image ? 0 : n); ++ii) {
+    for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(listed ? n : 0); ++ii) {
       const std::size_t i = static_cast<std::size_t>(ii);
       const Vec3 xi = load(x, ii);
       double sum = 0.0;
@@ -2348,6 +2359,11 @@ struct D3HostContext::Impl {
     if (by_image) {
       images.add_pair_term(species, pairs, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
                            result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), tensor.data());
+    } else if (by_column) {
+      if (columns.add_pair_term(sums, {w.data(), u.data(), du.data(), m.nref.data(), kPad}, derivatives,
+                                result.has_virial, acc.e_pair.data(), acc.g.data(), acc.grad.data(), acc.vir.data())) {
+        reject_coincident();
+      }
     } else if (parameters.pair_active()) {
       pair_term(m, graph, x, cell, species, w, u, du, {}, derivatives, acc);
     }
@@ -2361,6 +2377,7 @@ struct D3HostContext::Impl {
       result.info.atm_c6_skipped = counts.c6_skipped;
     }
     path.images = by_image ? images.images() : 0;
+    path.columns = by_column ? columns.columns() : 0;
     timer.mark("atm");
     // CN-mediated derivatives (owner rows).
     if (derivatives && by_image) {
@@ -2368,6 +2385,8 @@ struct D3HostContext::Impl {
       if (result.has_virial) {
         for (std::size_t c = 0; c < 6; ++c) acc.vir[c * n] += tensor[c];
       }
+    } else if (derivatives && by_column) {
+      if (counted) columns.add_counting_term(sums, acc.g.data(), result.has_virial, acc.grad.data(), acc.vir.data());
     } else if (derivatives) {
 #pragma omp parallel for schedule(dynamic, 16)
       for (std::int64_t ii = 0; ii < static_cast<std::int64_t>(n); ++ii) {
@@ -2410,6 +2429,7 @@ struct D3HostContext::Impl {
   Model m;
   NeighborCache neighbors;
   HostImageSums images;
+  HostColumnSums columns;
   Accum acc;
   std::vector<double> w, dw, u, du;
   HostOptions host;
