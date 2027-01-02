@@ -99,16 +99,23 @@ class ShellSurrogate:
         if i == j:
             return 0.0
         lut, ptr = self.lut, self.ptr
-        idx = np.r_[ptr[i]:ptr[i + 1], ptr[j]:ptr[j + 1]]
-        src, dst, sh = self.src[idx], self.dst[idx], self.shell[idx]
+        # Join the two outgoing rows in proposal order. Their lengths can
+        # differ, and a row can reach the same site in several images.
+        ni, nj = ptr[i + 1] - ptr[i], ptr[j + 1] - ptr[j]
+        idx = np.arange(ptr[i], ptr[i] + ni + nj)
+        idx[ni:] += ptr[j] - ptr[i + 1]
+        dst, sh = self.dst[idx], self.shell[idx]
         zi, zj = lut[numbers[i]], lut[numbers[j]]
-        a, b = lut[numbers[src]], lut[numbers[dst]]
-        a2 = np.where(src == i, zj, zi)
+        b = lut[numbers[dst]]
+        a = np.empty_like(b)
+        a[:ni], a[ni:] = zi, zj
+        before = self.J[sh, a, b]
+        a[:ni], a[ni:] = zj, zi
         on_i, on_j = dst == i, dst == j
-        b2 = np.where(on_i, zj, np.where(on_j, zi, b))
+        b[on_i], b[on_j] = zj, zi
         # H = 1/2 sum over directed edges; the edges into i and j are the reverses of those out of them
         weight = np.where(on_i | on_j, 0.5, 1.0)
-        return float((weight * (self.J[sh, a2, b2] - self.J[sh, a, b])).sum())
+        return float((weight * (self.J[sh, a, b] - before)).sum())
 
 
 def _shell_edges(d, gap):
