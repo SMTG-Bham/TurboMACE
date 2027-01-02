@@ -49,10 +49,10 @@ FORMS = {
 }
 
 
-def _evaluate(monkeypatch, config, structure, listed):
+def _evaluate(monkeypatch, config, structure, listed, **options):
     monkeypatch.setenv("TM_D3_LIST", str(int(listed)))
     numbers, positions, cell, pbc = structure
-    context = config.create_context(numbers, device=0)
+    context = config.create_context(numbers, device=0, **options)
     out = [context.evaluate(positions, cell, pbc.tolist(), True, True, True) for _ in range(2)]
     for key in ("energy", "forces", "virial", "node_energy"):
         assert np.array_equal(out[0][key], out[1][key]), key  # no result depends on the order of the threads
@@ -77,13 +77,16 @@ def test_pencils_match_the_list(form, cell, monkeypatch):
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("cell", ["cubic", "sharp angles", "left-handed", "slab", "cluster", "an atom"])
 def test_pairs_in_single_precision(form, cell, monkeypatch):
-    """TM_D3_FP32=1: the terms of the pairs in fp32, and their sums in fp64."""
+    """The terms of the pairs in fp32 and their sums in fp64, by the context's option or TM_D3_FP32."""
     structure = CELLS[cell]()
     if form == "d2" and max(structure[0]) > 54:
         pytest.skip("D2 ends with xenon")
     expected = _evaluate(monkeypatch, FORMS[form], structure, False)
-    monkeypatch.setenv("TM_D3_FP32", "1")
-    actual = _evaluate(monkeypatch, FORMS[form], structure, False)
+    actual = _evaluate(monkeypatch, FORMS[form], structure, False, single_pairs=True)
+    for value, same in (("1", actual), ("0", expected)):
+        monkeypatch.setenv("TM_D3_FP32", value)
+        again = _evaluate(monkeypatch, FORMS[form], structure, False, single_pairs=value == "0")
+        assert all(np.array_equal(again[key], same[key]) for key in ("energy", "forces", "virial", "node_energy"))
     assert abs(actual["energy"] - expected["energy"]) <= 1e-6 * abs(expected["energy"])
     for key, least in (("forces", 1e-9), ("virial", 1e-9), ("node_energy", 1e-10)):
         assert np.abs(actual[key] - expected[key]).max() <= 1e-5 * np.abs(expected[key]).max() + least, key
