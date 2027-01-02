@@ -18,6 +18,7 @@ struct BandSpec {
   double radius2[3] = {0.0, 0.0, 0.0};
   int view_band[kViewCount] = {-1, -1, -1};  // -1: view inactive
   int canonical_atm = 0;  // ATM work items over upper sites only
+  double axis[3] = {0.0, 0.0, 0.0};  // x . axis: fractional coordinate along the first cell vector, for the order of sites
 };
 
 struct ImageBox {

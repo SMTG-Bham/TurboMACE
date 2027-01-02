@@ -37,11 +37,17 @@ __device__ __forceinline__ void decode_image(long long m, const ImageBox& box, i
   c = static_cast<int>(rest - m1 * s2) - box.range[2];
 }
 
-// Canonical ATM anchor: site (j, n) is "upper" relative to centre (i, 0) when
-// j > i, or j == i and n is lexicographically positive. The order is
-// translation compatible, so each triangle has exactly one anchor at which
-// both other vertices are upper.
-__device__ __forceinline__ bool upper_site(int i, int j, int a, int b, int c) {
+// Canonical ATM anchor: site (j, n) is "upper" relative to centre (i, 0) when it lies further along the first cell
+// vector, in whole steps of 2^-36 of it, or else when j > i, or j == i and n is lexicographically positive. The order
+// is translation compatible, so each triangle has exactly one anchor at which both other vertices are upper. The upper
+// sites of every centre fill one half of its sphere, in which five of eight pairs of sites are within the cutoff of
+// each other. With j > i alone it would be fewer than half, as the sites of the first atoms fill the whole sphere.
+__device__ __forceinline__ long long along(const BandSpec& bands, math::Vec3 x) {
+  return llrint((x.x * bands.axis[0] + x.y * bands.axis[1] + x.z * bands.axis[2]) * 68719476736.0);
+}
+__device__ __forceinline__ bool upper_site(long long from, long long to, int i, int j, int a, int b, int c) {
+  const long long site = to + static_cast<long long>(a) * 68719476736LL;
+  if (site != from) return site > from;
   return j > i || (j == i && (a > 0 || (a == 0 && (b > 0 || (b == 0 && c > 0)))));
 }
 
@@ -76,6 +82,7 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const long long total = box.images * g.n;
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
@@ -87,7 +94,7 @@ __global__ void count_kernel(GeometryView g, ImageBox box, BandSpec bands, int* 
     count0 += band == 0;
     count1 += band == 1;
     count2 += band == 2;
-    count3 += in_atm_view(band, bands) && upper_site(i, j, a, b, c);
+    count3 += in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
   }
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
     count0 += __shfl_down_sync(kFullMask, count0, offset);
@@ -169,6 +176,7 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   long long cursor0 = row_ptr[i];
   long long cursor1 = cursor0 + counts[4 * i];
   long long cursor2 = cursor1 + counts[4 * i + 1];
@@ -181,7 +189,7 @@ __global__ void fill_kernel(GeometryView g, ImageBox box, BandSpec bands,
     double r2;
     const int band = t < total ? classify(g, box, bands, i, xi, t, j, a, b, c, r2) : -1;
     const int4 record = make_int4(j, a, b, c);
-    append(band, record, in_atm_view(band, bands) && upper_site(i, j, a, b, c), row_ptr[i], below,
+    append(band, record, in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c), row_ptr[i], below,
            cursor0, cursor1, cursor2, cursor_up, edges, upper);
   }
 }
@@ -272,6 +280,7 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const int4 wi = wrap[i];
   int count0 = 0, count1 = 0, count2 = 0, count3 = 0;
   double min_r2 = DBL_MAX;
@@ -289,7 +298,7 @@ __global__ void cell_count_kernel(GeometryView g, CellGrid grid, BandSpec bands,
       count0 += band == 0;
       count1 += band == 1;
       count2 += band == 2;
-      count3 += in_atm_view(band, bands) && upper_site(i, j, a, b, c);
+      count3 += in_atm_view(band, bands) && upper_site(from, along(bands, load(g.pos, j)), i, j, a, b, c);
     }
   });
   for (int offset = kWarp / 2; offset > 0; offset /= 2) {
@@ -319,6 +328,7 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
   if (warp >= g.n) return;
   const int i = warp;
   const math::Vec3 xi = load(g.pos, i);
+  const long long from = along(bands, xi);
   const int4 wi = wrap[i];
   long long cursor0 = row_ptr[i];
   long long cursor1 = cursor0 + counts[4 * i];
@@ -343,7 +353,7 @@ __global__ void cell_fill_kernel(GeometryView g, CellGrid grid, BandSpec bands,
         }
       }
       const bool up = in_atm_view(band, bands) &&
-                      upper_site(i, record.x, record.y, record.z, record.w);
+                      upper_site(from, along(bands, load(g.pos, record.x)), i, record.x, record.y, record.z, record.w);
       append(band, record, up, row_ptr[i], below, cursor0, cursor1, cursor2, cursor_up, edges, upper);
     }
   });

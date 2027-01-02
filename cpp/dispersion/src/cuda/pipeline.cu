@@ -134,6 +134,7 @@ void NeighborCache::ensure(const Geometry& geometry, const Lattice& lattice, con
   valid = false;
   BandSpec bands = make_bands(radius);
   bands.canonical_atm = canonical_atm ? 1 : 0;
+  for (int k = 0; k < 3; ++k) bands.axis[k] = lattice.inverse[static_cast<std::size_t>(3 * k)];
   const double rmax = std::max({radius[0], radius[1], radius[2]});
   ImageBox box;
   const std::array<int, 3> range = image_ranges(lattice, geometry.positions, n, rmax);
