@@ -11,10 +11,10 @@ The previous one-item sequence path performed a new search and uploaded
 a new graph on every call. The candidate uses the same checked list and
 packed transfers as eligible bare SM100 structures. It keeps the batch
 axis for sequences. A fixed-cell bound checks all displacements before
-reuse. See [Verlet.lean](../../proofs/Verlet.lean) for the exact inequality.
+reuse. See [Verlet.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) for the exact inequality.
 The initial coordinate sample only influences padding and admission.
 
-Run `lean proofs/Verlet.lean` and
+Run [`lean proofs/Verlet.lean`](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/Verlet.lean) and
 `python -m pytest -q tests/backends/cuda/test_cuda_auto_compute.py`
 with `TM_REPEATED_MP0` and `TM_REPEATED_MPA0` set to the exports.
 The RTX 3060 passed 31 cases with MP-0 and 14 more in a separate

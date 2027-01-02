@@ -35,7 +35,7 @@ python -m bench.suite run --config bench/configs/cuda_zero_projection_exact.json
     --model mp0_medium.tmace --require-all --output "$tag.json"
 python -m bench.suite compare baseline.json candidate.json
 TM_REPEATED_MP0=mp0_medium.tmace python -m pytest -q tests/backends/cuda/test_zero_projection.py
-lean proofs/RadialPrefix.lean
+git show 1d37e3a67:proofs/RadialPrefix.lean | lean --stdin
 ```
 
 ## Cached graph results
@@ -82,7 +82,7 @@ The focused tests compare the new loader directly with the previous
 projection pruning on full, Si and Si/O exports. The B200 passed all
 36 tests in job 1022700. The RTX 3060 passed 28 with eight SM100 skips.
 
-The [proof](../../proofs/RadialPrefix.lean) covers independent column
+The [proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialPrefix.lean) covers independent column
 evaluation and instruction reads, assuming a fixed dot product order.
 CUDA reductions may still round differently. Spline grid construction
 uses all columns, so this change leaves spline inference alone. The

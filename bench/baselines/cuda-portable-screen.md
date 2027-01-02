@@ -116,7 +116,7 @@ indicates whether the joint receiver was actually selected in profiling.
 Maximum differences from the first control were 6.13e-9 eV/atom,
 6.00e-7 eV/Å and 4.53e-9 eV/Å³.
 
-The [Lean checks](../../proofs/PortableSpline.lean) cover row identity,
+The [Lean checks](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/PortableSpline.lean) cover row identity,
 scalar sharing, fixed-width traversal and the residual budget. They do
 not establish device dispatch, floating-point equivalence or performance.
 

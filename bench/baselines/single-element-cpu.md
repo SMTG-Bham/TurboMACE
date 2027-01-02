@@ -83,7 +83,7 @@ The fp32 stored spline diagnostic exceeded the requested 1e-7 in both
 layouts (1.25e-7 original, 1.07e-7 narrowed). No tolerance changed.
 Job 1022122 passed 144 export, CPU folding and qualification tests with
 five skipped and 63 deselected. This includes direct comparisons with a
-synthetic mace-torch density model. See the [exact arithmetic proof](../../proofs/RadialBasis.lean).
+synthetic mace-torch density model. See the [exact arithmetic proof](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/RadialBasis.lean).
 
 ## Accelerator checks
 

@@ -251,7 +251,7 @@ contraction has two of them as factors, so all of these terms together are
 far below the rounding of a double. Other channels of the MP-0 models have
 some of these weights too. In fp64 they lead to subnormal numbers, which a
 CPU computes very slowly, so the loader sets weights of at most 2⁻¹⁵⁰ to zero
-for the fp64 CPU engine. See [TinyWeights.lean](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/TinyWeights.lean)
+for the fp64 CPU engine. See [TinyWeights.lean](https://github.com/SMTG-Bham/TurboMACE/blob/1d37e3a67/proofs/TinyWeights.lean)
 for the bounds. Energies, forces and stresses kept all their bits in every
 comparison with the full MP-0 calculation.
 
